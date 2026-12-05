@@ -166,4 +166,15 @@ curl -N -X POST http://127.0.0.1:8011/api/rewrite \
 - 不要默认关掉 `protection`：前端卡的状态栏/HTML/变量块靠它保护。
 - 不要把 `config.json`、`debug/`、`.venv/` 提交到 git。
 - 没有用户明确要求，不要把这个服务暴露到公网（无鉴权，会盗用用户的云端 key 额度）。
-- 先验证 `/health` 三项全绿，再做端到端测试。
+- 先验证 `/health` 正常，再做端到端测试。
+
+---
+
+## 可选：开启 locate 正文定位（默认关闭）
+
+路由器默认 `locate.enabled = false`，走内置正则 + `preset_specs/` 预设适配（零显存、零延迟），**部署时不要默认启动 locate**。
+
+仅当用户明确要求开启，且具备**小尺寸 locate 模型**（如几十 MB 级别，CPU 可直接跑）或**充裕的 GPU 显存**时再启用：
+1. 启动定位服务：`LOCATE_MODEL_DIR=/path/to/locate PORT=8894 DEVICE=cpu tools/start_locate.sh`（显存够可改 `DEVICE=cuda:0`；Windows 用 `tools/start_locate.bat`）。
+2. 在 `config.json` / `config.local.json`（或网页 `/keys`）中将 `locate.enabled` 设为 `true`，保持 `locate.fallback_to_regex = true`（服务离线时自动回退正则）。
+3. 探活 `GET http://127.0.0.1:8894/health` 返回 `ok: true` 即生效。

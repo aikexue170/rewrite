@@ -40,8 +40,8 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
   - `/core/v1`：**原文改写**（只发原文，本机自动做 JEV 打分并拼接 `INSTRUCTION.txt`）。
   - `/rw/v1`：**裸改写模型**（Prompt 原样直发本地改文节点）。
 - **默认正则切分 + 可选 locate 模型定位**：
-  - **默认走正则切分预设适配**：无需额外显存，状态栏、HTML 面板、MVU 变量更新块、`<SUOT>` 选项、占位符原样保留。
-  - **可选 locate2 0.8B 正文定位**：已将 `tools/serve_locate.py` 直接打包进仓库；启动后在网页「设置 / API」或 `config.json` 中开启 `locate.enabled = true` 即可切换为模型定位，并支持服务不可用时自动回退正则切分。
+  - **默认不启用 locate，直接走内置正则 + `preset_specs` 预设适配**：零显存、零延迟，状态栏、HTML 面板、MVU 变量更新块、`<SUOT>` 选项、占位符原样保留。
+  - **可选 locate 模型定位**：仓库已内置 `tools/serve_locate.py` 启动脚本。如果你手头有小尺寸的 locate 模型（例如几十 MB 级别，CPU 也能轻松跑）或者 GPU 显存充裕，可以在网页「设置 / API」或 `config.json` 中开启 `locate.enabled = true`（也可以直接让你的 AI coding agent 帮你配好并开启），且支持服务不可用时自动回退正则切分。
 - **双思维链同屏 & 并发队列**：云端原生 CoT 与改文 CoT 同屏展示；内置 FIFO 排队队列与多节点/多模型故障切换。
 - **零构建内置网页工作台**：
   - `/` **改写台**：直接粘贴文本改写，自带 SQLite 历史记录（查看 / 重命名 / 删除）。
@@ -110,14 +110,14 @@ pip install -r tools/requirements-jev.txt
 JEV_MODEL_DIR=/path/to/jev-0.8B-1007-fp8 PORT=8885 tools/start_jev.sh
 ```
 
-**（可选）locate2 正文定位**（与 JEV 共用同一 torch 环境；默认不启动也能直接走正则/预设切分）：
+**（可选）locate 正文定位**（默认不启用，直接走正则/预设切分即可；如果你有小尺寸 locate 模型或 GPU 显存够，可以自己起或直接让 AI agent 帮你开启）：
 
 ```bash
-# 默认 DEVICE=cpu（不抢 16G 显存）；显存充裕时可传 DEVICE=cuda:0
-LOCATE_MODEL_DIR=/path/to/locate2-bf16 PORT=8894 tools/start_locate.sh
+# 默认 DEVICE=cpu（适合小尺寸 locate 模型或显存紧张时）；GPU 显存充裕可传 DEVICE=cuda:0
+LOCATE_MODEL_DIR=/path/to/locate-model PORT=8894 tools/start_locate.sh
 ```
 
-> **默认运行设备说明**：`start_jev.sh/.bat` 默认 `DEVICE=cuda:0`（约占 2G 显存，也可改 `DEVICE=cpu`）；`start_locate.sh/.bat` 默认 `DEVICE=cpu`（避免 16G 显存下装完改文模型 + JEV 后爆显存，显存富裕可改 `DEVICE=cuda:0`）。
+> **默认策略**：路由器默认 `locate.enabled = false`（只跑改文模型 + JEV，正文切分走正则 + `preset_specs`）。如需开启 locate，启动上述服务后在网页 `/keys` 或 `config.json` 里把 `locate.enabled` 设为 `true` 即可。
 
 Windows 对应脚本：`tools/start_rewrite_llama.bat`、`tools/start_jev.bat`、`tools/start_locate.bat`。
 
@@ -169,7 +169,7 @@ cp config.example.json config.json
 - **12G 及以上**：Q8 / FP8 + jev + 可选 locate2 0.8B，宽裕运行。
 
 **正则切分和 locate 模型怎么选？**
-默认 `locate.enabled = false`，使用内置正则预设适配，零额外显存占用且覆盖常见酒馆状态栏/变量块/选项；如果你有复杂自定义前端卡并启动了 `tools/start_locate.sh`，可在 `/keys` 页面或 `config.json` 一键切换为 locate 模型，且开启 `fallback_to_regex = true` 时服务离线会自动回退正则。
+默认 `locate.enabled = false`（不启用 locate），使用内置正则 + `preset_specs` 预设适配，零额外显存占用且覆盖常见酒馆状态栏/变量块/选项；如果你有小尺寸 locate 模型（比如几十 MB 级别）或者 GPU 显存充裕，可以让 AI agent 帮你启动 `tools/start_locate.sh/.bat` 并在 `/keys` 或 `config.json` 里开启 `locate.enabled = true`（同时默认开启 `fallback_to_regex = true`，服务离线会自动回退正则）。
 
 **老版本的 `config.json` 还能用吗？**
 兼容。如果没写 `rewrite_nodes`，路由器会自动读取旧版 `rewrite.base_url` + `rewrite.model`；顶层 `host` / `port` 也继续兼容。
