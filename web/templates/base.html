@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ site_title }}{% endblock %}</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f3eee4">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v={{ asset_version('favicon.svg') }}">
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version('style.css') }}">
+  <link rel="stylesheet" href="/static/shell.css?v={{ asset_version('shell.css') }}">
+</head>
+<body class="{% block bodyclass %}{% endblock %}">
+<svg class="brand-symbols" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="brand-mark" viewBox="0 0 48 48">
+    <rect x="7" y="7" width="34" height="34" rx="9" fill="none" stroke="currentColor" stroke-width="3"/>
+    <path d="M14 34 C18 22 26 16 35 13" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="34" cy="34" r="2.5" fill="currentColor"/>
+  </symbol>
+</svg>
+
+<a class="skip-link" href="#main">跳到正文</a>
+
+{% block shell %}
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="站点侧栏">
+    <button class="sidebar-close" id="mobileClose" type="button" aria-label="关闭菜单">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <a class="side-brand" href="/" aria-label="{{ site_title }} 首页">
+      <span class="seal" aria-hidden="true"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-mark"></use></svg></span>
+      <span class="side-brand-text">
+        <strong>{{ site_title }}</strong>
+        <small>REVNOVEL · REWRITE</small>
+      </span>
+    </a>
+
+    <nav class="side-nav" aria-label="主导航">
+      <a class="side-link{% if active == 'rewrite' %} is-active{% endif %}" href="/">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 20h4l10.5-10.5a2.8 2.8 0 0 0-4-4L4 16v4Z"></path>
+          <path d="m13.5 6.5 4 4"></path>
+        </svg>
+        <span>改写台</span>
+      </a>
+      <a class="side-link{% if active == 'keys' %} is-active{% endif %}" href="/keys">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="8" cy="15" r="4"></circle>
+          <path d="m11 12 8-8 2 2-3 3 2 2-2 2-2-2-2 2"></path>
+        </svg>
+        <span>设置 / API</span>
+      </a>
+      <a class="side-link{% if active == 'tutorial' %} is-active{% endif %}" href="/tutorial">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"></path>
+          <path d="M8 7h8M8 10.5h6"></path>
+        </svg>
+        <span>接入教程</span>
+      </a>
+      {% if is_admin %}
+      <a class="side-link{% if active == 'admin' %} is-active{% endif %}" href="/admin/logs">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 5h16M4 10h16M4 15h10M4 19h7"></path>
+        </svg>
+        <span>请求日志</span>
+      </a>
+      {% endif %}
+      {#- 可选子模块塞进来的侧栏条目（app/extensions.py）；没有就是零字节 -#}
+      {% for item in nav_extra %}
+      <a class="side-link{% if active == item.active %} is-active{% endif %}" href="{{ item.href }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          {% if item.icon %}{{ item.icon|safe }}{% else %}<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>{% endif %}
+        </svg>
+        <span>{{ item.label }}</span>
+      </a>
+      {% endfor %}
+    </nav>
+
+    {% if active == 'rewrite' %}
+    <div class="side-group side-records-group">
+      <div class="side-records-head">
+        <div class="side-label">生成记录</div>
+        <span class="side-records-count" id="recordCount"></span>
+      </div>
+      <div class="history-empty" id="historyEmpty">还没有生成记录</div>
+      <div class="side-records" id="historyList"></div>
+    </div>
+    {% endif %}
+
+    <div class="side-spacer"></div>
+  </aside>
+  <div class="mobile-overlay" id="mobileOverlay" hidden></div>
+
+  <div class="app-main">
+    <header class="app-topbar">
+      <div class="topbar-left">
+        <button class="topbar-menu" id="mobileMenuBtn" type="button"
+                aria-label="打开菜单" aria-expanded="false" aria-controls="sidebar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <a class="topbar-mobile-brand" href="/" aria-label="{{ site_title }} 首页">
+          <span class="seal seal-sm" aria-hidden="true"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-mark"></use></svg></span>
+        </a>
+        <div class="crumbs">
+          <a href="/">{{ site_title }}</a>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-current">{% block crumb %}工作区{% endblock %}</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        {% block topactions %}{% endblock %}
+      </div>
+    </header>
+
+    <main id="main" class="app-content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+{% endblock %}
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/static/core.js?v={{ asset_version('core.js') }}" defer></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

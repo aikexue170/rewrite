@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}请求日志详情 · {{ site_title }}{% endblock %}
+{% block bodyclass %}page-admin{% endblock %}
+{% block crumb %}管理后台 / 请求日志 / {{ item.id }}{% endblock %}
+
+{% block topactions %}
+<a class="btn btn-ghost btn-sm" href="/admin/logs">← 返回列表</a>
+{% endblock %}
+
+{% block content %}
+<style>
+  .admin-detail { max-width: 1080px; margin: 0 auto; }
+  .admin-detail section { margin-bottom: 16px; }
+  .admin-detail h2 { font-size: 15px; margin: 0 0 8px; }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; font-size: 13px; }
+  .kv dt { color: #8a8376; }
+  .kv dd { margin: 0; word-break: break-all; }
+  .block { background: #fff; border: 1px solid var(--line, #e3dccd); border-radius: 10px;
+    padding: 12px; overflow: auto; max-height: 460px; white-space: pre-wrap;
+    font-size: 13px; line-height: 1.6; }
+  .block.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .msg { border-bottom: 1px dashed var(--line, #e3dccd); padding: 8px 0; }
+  .msg:last-child { border-bottom: 0; }
+  .msg .role { display: inline-block; padding: 1px 8px; border-radius: 999px;
+    background: #eee7d8; font-size: 11px; margin-bottom: 6px; }
+  details summary { cursor: pointer; color: #8a8376; font-size: 13px; }
+</style>
+
+<div class="admin-detail">
+  <section class="paper-card" style="padding:16px 18px">
+    <h1 style="margin:0 0 10px;font-size:20px">请求日志 {{ item.id }}</h1>
+    <dl class="kv">
+      <dt>时间</dt><dd>{{ item.created_text }}</dd>
+      <dt>用户</dt><dd>{{ item.user_name or '' }} <span class="mono">{{ item.user_id or '' }}</span></dd>
+      <dt>来源</dt><dd>{{ item.source or '-' }}</dd>
+      <dt>模型</dt><dd class="mono">{{ item.cloud_model or '-' }} / {{ item.rewrite_model or '-' }}</dd>
+      <dt>定位</dt><dd>{{ item.locator or '-' }}{% if item.locate_status %} · {{ item.locate_status }}{% endif %}</dd>
+      <dt>状态</dt><dd>{{ item.status }}{% if item.error %} · <span style="color:#a43a30">{{ item.error }}</span>{% endif %}</dd>
+      <dt>耗时 / 大小</dt><dd>{{ item.duration_text }} / {{ item.size_text }}</dd>
+    </dl>
+  </section>
+
+  <section class="paper-card" style="padding:16px 18px">
+    <h2>请求</h2>
+    {% if request_payload.messages %}
+      {% for msg in request_payload.messages %}
+      <div class="msg">
+        <span class="role">{{ msg.role }}</span>
+        <div class="block">{{ msg.content }}</div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <div class="block">{{ request_payload.text or payload.get('request', {}).get('prompt') or '（无请求文本）' }}</div>
+    {% endif %}
+    {% if request_payload.params %}
+    <details style="margin-top:10px"><summary>采样参数</summary>
+      <pre class="block mono">{{ request_payload.params | tojson(indent=2) }}</pre>
+    </details>
+    {% endif %}
+  </section>
+
+  <section class="paper-card" style="padding:16px 18px">
+    <h2>流水线中间态</h2>
+    {% if pipeline_payload.locate %}
+    <p style="font-size:13px">正文定位：
+      <strong>{{ pipeline_payload.locate.status }}</strong>
+      {% if pipeline_payload.locate.reason %}（{{ pipeline_payload.locate.reason }}）{% endif %}
+      · {{ pipeline_payload.locate.begin }}–{{ pipeline_payload.locate.end }} 字
+      {% if pipeline_payload.locate.split %}· 超长切半{% endif %}
+      {% if pipeline_payload.locate.tokens %}· {{ pipeline_payload.locate.tokens }} token{% endif %}
+    </p>
+    {% if pipeline_payload.locate.quote_begin %}
+    <p class="mono" style="font-size:12px">begin：{{ pipeline_payload.locate.quote_begin }}<br>end：{{ pipeline_payload.locate.quote_end }}</p>
+    {% endif %}
+    {% endif %}
+    {% if pipeline_payload.parts %}
+    <details><summary>切分（正文/保留块）</summary>
+      <pre class="block mono">{{ pipeline_payload.parts | tojson(indent=2) }}</pre>
+    </details>
+    {% endif %}
+    {% if pipeline_payload.marked %}
+    <details><summary>JEV 标记后的改文输入（{{ pipeline_payload.marked | length }} 段）</summary>
+      {% for text in pipeline_payload.marked %}
+      <div class="block mono" style="margin-top:8px">{{ text }}</div>
+      {% endfor %}
+    </details>
+    {% endif %}
+    {% if pipeline_payload.cloud_body %}
+    <details><summary>云端原始正文（{{ pipeline_payload.cloud_body | length }} 字）</summary>
+      <div class="block" style="margin-top:8px">{{ pipeline_payload.cloud_body }}</div>
+    </details>
+    {% endif %}
+    {% if pipeline_payload.cloud_reasoning %}
+    <details><summary>云端思维链（{{ pipeline_payload.cloud_reasoning | length }} 字）</summary>
+      <div class="block" style="margin-top:8px">{{ pipeline_payload.cloud_reasoning }}</div>
+    </details>
+    {% endif %}
+    {% if pipeline_payload.stats %}
+    <details><summary>改文 stats</summary>
+      <pre class="block mono">{{ pipeline_payload.stats | tojson(indent=2) }}</pre>
+    </details>
+    {% endif %}
+  </section>
+
+  <section class="paper-card" style="padding:16px 18px">
+    <h2>回复</h2>
+    {% if response_payload.reasoning %}
+    <details><summary>回复思维链（{{ response_payload.reasoning | length }} 字）</summary>
+      <div class="block" style="margin-top:8px">{{ response_payload.reasoning }}</div>
+    </details>
+    {% endif %}
+    <div class="block" style="margin-top:8px">{{ response_payload.content or '（无回复正文）' }}</div>
+  </section>
+
+  <section class="paper-card" style="padding:16px 18px">
+    <details><summary>完整 payload JSON（排查用）</summary>
+      <pre class="block mono">{{ payload | tojson(indent=2) }}</pre>
+    </details>
+    <p style="font-size:12px;color:#8a8376;margin:10px 0 0">
+      删除接口：<code>DELETE /api/admin/logs/{{ item.id }}</code>
+    </p>
+  </section>
+</div>
+{% endblock %}

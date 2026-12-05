@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}请求日志 · {{ site_title }}{% endblock %}
+{% block bodyclass %}page-admin{% endblock %}
+{% block crumb %}管理后台 / 请求日志{% endblock %}
+
+{% block topactions %}
+<form method="post" action="/admin/logs/purge" style="display:inline">
+  <button class="btn btn-ghost btn-sm" type="submit">按保留策略清理</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<style>
+  .admin-wrap { max-width: 1180px; margin: 0 auto; }
+  .admin-stats { display: flex; flex-wrap: wrap; gap: 16px; margin: 0 0 16px; }
+  .admin-stats .stat { background: var(--paper, #faf7f0); border: 1px solid var(--line, #e3dccd);
+    border-radius: 10px; padding: 10px 14px; min-width: 130px; }
+  .admin-stats .stat b { display: block; font-size: 20px; }
+  .admin-stats .stat span { color: #8a8376; font-size: 12px; }
+  .admin-filter { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 0 0 14px; }
+  .admin-filter label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #8a8376; }
+  .admin-filter input, .admin-filter select { padding: 6px 8px; border: 1px solid var(--line, #e3dccd);
+    border-radius: 8px; background: #fff; font: inherit; font-size: 13px; }
+  .admin-table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
+  .admin-table th, .admin-table td { border-bottom: 1px solid var(--line, #e3dccd);
+    padding: 8px 10px; text-align: left; vertical-align: top; }
+  .admin-table th { color: #8a8376; font-weight: 600; font-size: 12px; white-space: nowrap; }
+  .admin-table tr:hover td { background: #fbf8f1; }
+  .admin-table .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; }
+  .badge-ok { background: #e7f2e4; color: #3f7a35; }
+  .badge-error { background: #f8e3e1; color: #a43a30; }
+  .pager { display: flex; gap: 10px; align-items: center; margin: 14px 0 0; font-size: 13px; }
+  .hint-line { color: #8a8376; font-size: 12px; margin: 10px 0 0; }
+  .admin-status { padding: 16px 20px; margin: 0 0 16px; }
+  .admin-status-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .admin-status-head h2 { margin: 0; font-size: 18px; }
+  .admin-status-updated { color: #8a8376; font-size: 12px; }
+  .admin-status-actions { margin-left: auto; display: flex; gap: 8px; }
+  .admin-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
+  .admin-stat { border: 1px solid var(--line, #e3dccd); border-radius: 10px; padding: 9px 12px; background: #fbf8f1; }
+  .admin-stat b { display: block; font-size: 17px; line-height: 1.35; }
+  .admin-stat span { color: #8a8376; font-size: 11.5px; }
+  .admin-stat.is-ok b { color: #3f7a35; }
+  .admin-stat.is-bad b { color: #a43a30; }
+  .admin-stat.is-busy b { color: #a06a1f; }
+</style>
+
+<div class="admin-wrap">
+  <section class="paper-card" style="padding:18px 20px;margin-bottom:16px">
+    <h1 style="margin:0 0 6px;font-size:22px">请求日志</h1>
+    <p class="hint" style="margin:0">
+      每次云端生成 / 改写的完整入参、中间态（云端原始输出、思维链、正文定位、JEV 标记、切分）与回复都留在这里，供排查 bug 与数据飞轮分析。
+      {% if not logging_enabled %}<strong style="color:#a43a30">（日志当前被关闭：config logging.enabled=false）</strong>{% endif %}
+    </p>
+  </section>
+
+  <section class="paper-card admin-status" id="adminStatus">
+    <div class="admin-status-head">
+      <h2>运行状态</h2>
+      <span class="admin-status-updated" id="adminStatusUpdated">加载中…</span>
+      <div class="admin-status-actions">
+        <button class="btn btn-ghost btn-sm" type="button" id="adminMaintenanceBtn">进入维护模式</button>
+        <button class="btn btn-primary btn-sm" type="button" id="adminRestartBtn">优雅重启</button>
+      </div>
+    </div>
+    <div class="admin-status-grid" id="adminStatusGrid"></div>
+    <p class="hint-line" id="adminStatusNote"></p>
+  </section>
+
+  <div class="admin-stats">
+    <div class="stat"><b>{{ summary.total }}</b><span>总条数</span></div>
+    <div class="stat"><b>{{ summary.last_24h }}</b><span>近 24 小时</span></div>
+    <div class="stat"><b>{% if retention_days and retention_days > 0 %}{{ retention_days }}{% else %}不限制{% endif %}</b><span>保留天数</span></div>
+    <div class="stat"><b>{% if max_rows and max_rows > 0 %}{{ max_rows }}{% else %}不限制{% endif %}</b><span>条数上限</span></div>
+  </div>
+
+  <form class="admin-filter" method="get" action="/admin/logs">
+    <label>来源
+      <select name="source">
+        <option value="">全部</option>
+        {% for item in ['web', 'st_api', 'raw_api', 'core_api'] %}
+        <option value="{{ item }}" {% if filters.source == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>定位<input name="locator" value="{{ filters.locator or '' }}" placeholder="locate2 / 旧预设 id" size="16"></label>
+    <label>定位状态
+      <select name="locate_status">
+        <option value="">全部</option>
+        {% for item in ['ok', 'no_body', 'filtered', 'error'] %}
+        <option value="{{ item }}" {% if filters.locate_status == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>状态
+      <select name="status">
+        <option value="">全部</option>
+        {% for item in ['ok', 'error'] %}
+        <option value="{{ item }}" {% if filters.status == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn btn-primary btn-sm" type="submit">筛选</button>
+    <a class="btn btn-ghost btn-sm" href="/admin/logs">重置</a>
+  </form>
+
+  <div style="overflow:auto">
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>时间</th><th>用户</th><th>来源</th><th>模型组合</th><th>定位</th>
+          <th>状态</th><th>耗时</th><th>大小</th><th>详情</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in page["items"] %}
+        <tr>
+          <td class="mono">{{ row.created_text }}</td>
+          <td>{{ row.user_name or '' }}<br><span class="mono">{{ row.user_id or '' }}</span></td>
+          <td>{{ row.source or '-' }}</td>
+          <td class="mono">{{ row.cloud_model or '-' }}<br>{{ row.rewrite_model or '-' }}</td>
+          <td>{{ row.locator or '-' }}{% if row.locate_status %} <span class="mono">{{ row.locate_status }}</span>{% endif %}</td>
+          <td>
+            {% if row.status == 'error' %}
+            <span class="badge badge-error">error</span>
+            {% else %}
+            <span class="badge badge-ok">ok</span>
+            {% endif %}
+            {% if row.error %}<div class="mono" style="color:#a43a30;max-width:240px">{{ row.error[:120] }}</div>{% endif %}
+          </td>
+          <td>{{ row.duration_text }}</td>
+          <td>{{ row.size_text }}</td>
+          <td><a class="mono" href="/admin/logs/{{ row.id }}">{{ row.id }}</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" style="text-align:center;color:#8a8376;padding:24px">还没有请求日志</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="pager">
+    <span>共 {{ page["total"] }} 条，当前第 {{ (page["offset"] // page["limit"]) + 1 }} 页</span>
+    {% if page["offset"] > 0 %}
+    <a class="btn btn-ghost btn-sm" href="/admin/logs?offset={{ [page["offset"] - page["limit"], 0] | max }}&user_id={{ filters.user_id or '' }}&source={{ filters.source or '' }}&locator={{ filters.locator or '' }}&locate_status={{ filters.locate_status or '' }}&status={{ filters.status or '' }}">上一页</a>
+    {% endif %}
+    {% if page["offset"] + page["limit"] < page["total"] %}
+    <a class="btn btn-ghost btn-sm" href="/admin/logs?offset={{ page["offset"] + page["limit"] }}&user_id={{ filters.user_id or '' }}&source={{ filters.source or '' }}&locator={{ filters.locator or '' }}&locate_status={{ filters.locate_status or '' }}&status={{ filters.status or '' }}">下一页</a>
+    {% endif %}
+  </div>
+  <p class="hint-line">JSON 接口：<code>GET /api/admin/logs</code>（列表）、<code>GET /api/admin/logs/&lt;id&gt;</code>（详情）、<code>DELETE /api/admin/logs/&lt;id&gt;</code>（删除）。</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/admin.js?v={{ asset_version('admin.js') }}" defer></script>
+{% endblock %}

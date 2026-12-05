@@ -1,4 +1,5 @@
-# jevnovel 打分服务（tools/serve_jev.py）的额外依赖。
+# jevnovel 打分服务（tools/serve_jev.py）与可选 locate2 定位服务（tools/serve_locate.py）
+# 共用这一份推理依赖。
 # torch 因为要按显卡/平台选安装源，不在这里锁版本，先按下面方式装 torch，再装本文件：
 #   NVIDIA (Linux/Windows): pip install torch --index-url https://download.pytorch.org/whl/cu124
 #   AMD Linux (ROCm):       pip install torch --index-url https://download.pytorch.org/whl/rocm6.2

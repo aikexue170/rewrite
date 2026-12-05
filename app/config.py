@@ -1,74 +1,55 @@
-"""配置：项目根目录一个 config.json 搞定。
+"""配置加载：config.json + config.local.json 深合并（本地同名键覆盖）。
 
-用户只需要复制 config.example.json 为 config.json，填云端模型的 key/url/model，
-再确认改文模型和 jevnovel 的地址即可。
+- `config.json`：基础配置；可从 `config.example.json` 复制。
+- `config.local.json`：本机机密与网页设置页保存的覆盖项（权限 600，不进版本库）。
+- 两个文件缺失都不报错：按空配置处理，`get()` 一律返回 `default`。
+- 取值为点路径：`get("queue.concurrency")`。
+- 合并时跳过 `_` 开头的键；加载后递归剥掉所有 `_comment` / `_readme` 注释键。
 """
+from __future__ import annotations
+
 import json
 import os
-import sys
 from pathlib import Path
+from typing import Any
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-CONFIG_PATH = Path(os.environ.get("REWRITE_ROUTER_CONFIG") or (BASE_DIR / "config.json"))
-EXAMPLE_PATH = BASE_DIR / "config.example.json"
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "config.json"
+LOCAL_PATH = ROOT / "config.local.json"
 
-PLACEHOLDER_KEYS = {"", "sk-你的key", "sk-xxxxxxxxxxxxxxxx", "填入你的key"}
-
-DEFAULTS = {
-    "host": "0.0.0.0",
-    "port": 8011,
-    "cloud": {
-        "base_url": "https://api.deepseek.com/v1",
-        "api_key": "",
-        "model": "deepseek-v4-pro",   # 只在请求没带 model 时兜底
-        "forward_params": None,   # null = 除 messages/model/stream 外全部原样透传
-        "min_max_tokens": 2048,
-        "timeout_s": 600,
-    },
-    "rewrite": {
-        "base_url": "http://127.0.0.1:8080/v1",
-        "api_key": "",
-        "model": "rewrite3-shorter-4B",
-        "instruction_file": "INSTRUCTION.txt",
-        "temperature": 0.9,
-        "top_p": 0.95,
-        "repetition_penalty": 1.05,
-        "max_tokens": 6144,
-        "timeout_s": 900,
-    },
-    "jev": {
-        "base_url": "http://127.0.0.1:8885",
-        "timeout_s": 120,
-        "chunk_chars": 300,
-        "batch_units": 120,
-    },
-    "pipeline": {
-        "max_source_chars": 3000,
-        "fallback_to_original": True,
-        "body_after_cot": True,       # 思维链全部出完再吐正文
-        "rewrite_cot_header": "〔rewrite3思维链〕",
-    },
-    "protection": {
-        "enabled": True,              # 前端卡结构保护：只改纯正文
-        "min_prose_ratio": 0.15,      # 正文占比低于这个就整条不改
-        "max_segments": 4,            # 正文被结构块切超过这么多段就整条不改
-        "min_rewrite_chars": 60,      # 短于这个的正文段直接原样保留
-        "note_in_reasoning": True,    # 跳过时在思维链里留一句说明
-    },
-    "debug": {
-        "dump": False,             # true = 把最近一次改文的原文/切分写到 debug/last_plan.txt
-    },
-    "sse": {
-        "heartbeat_interval_s": 5,
-        "chunk_size": 8,
-        "chunk_interval_s": 0.005,   # 正文打字机节奏（秒/块）
-    },
-}
+_cache: dict | None = None
 
 
-def _deep_merge(base: dict, override: dict) -> dict:
+def _read_json(path: Path) -> dict:
+    """读 JSON 对象；文件不存在返回 {}，内容坏了直接抛 ValueError。"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"配置文件不是合法 JSON：{path}（{exc}）") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _strip_comments(value):
+    """递归剥掉 `_` 开头的注释键（`_comment` / `_readme`），让 get() 拿到纯配置。"""
+    if isinstance(value, dict):
+        return {key: _strip_comments(item) for key, item in value.items()
+                if not key.startswith("_")}
+    if isinstance(value, list):
+        return [_strip_comments(item) for item in value]
+    return value
+
+
+def _deep_merge(base: dict, over: dict) -> dict:
     out = dict(base)
-    for key, value in (override or {}).items():
+    for key, value in over.items():
+        if key.startswith("_"):
+            continue
         if isinstance(value, dict) and isinstance(out.get(key), dict):
             out[key] = _deep_merge(out[key], value)
         else:
@@ -76,28 +57,57 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def load_config() -> dict:
-    if not CONFIG_PATH.exists():
-        if EXAMPLE_PATH.exists():
-            CONFIG_PATH.write_text(EXAMPLE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
-            print(f"已生成配置文件：{CONFIG_PATH}")
-            print("请打开它填写云端模型的 api_key / base_url / model 后重新启动。")
-            sys.exit(0)
-        raise SystemExit(f"找不到配置文件：{CONFIG_PATH}")
+def load() -> dict:
+    """返回合并后的配置（进程内缓存）。"""
+    global _cache
+    if _cache is None:
+        cfg = _strip_comments(_read_json(CONFIG_PATH))
+        if LOCAL_PATH.is_file():
+            cfg = _deep_merge(cfg, _strip_comments(_read_json(LOCAL_PATH)))
+        _cache = cfg
+    return _cache
+
+
+def reload() -> dict:
+    """丢弃缓存后重新加载（热改配置 / 测试用）。"""
+    global _cache
+    _cache = None
+    return load()
+
+
+def save_local(patch: dict) -> dict:
+    """将局部配置深合并写入 `config.local.json` 并立即刷新缓存。"""
+    if not isinstance(patch, dict):
+        raise ValueError("patch 必须是 dict")
+    current = _read_json(LOCAL_PATH) if LOCAL_PATH.is_file() else {}
+    merged = _deep_merge(current, patch)
+    tmp = LOCAL_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, LOCAL_PATH)
     try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        raise SystemExit(f"配置文件读取失败（{CONFIG_PATH}）：{exc}")
-    return _deep_merge(DEFAULTS, data)
+        os.chmod(LOCAL_PATH, 0o600)
+    except OSError:
+        pass
+    return reload()
 
 
-CFG = load_config()
+def get(key: str, default: Any = None) -> Any:
+    """点路径取值，例如 get("queue.concurrency")；不存在返回 default。"""
+    value: Any = load()
+    for part in key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return default
+        value = value[part]
+    return value
 
 
-def cloud_key_ok() -> bool:
-    return (CFG["cloud"].get("api_key") or "").strip() not in PLACEHOLDER_KEYS
-
-
-def resolve_path(p: str) -> Path:
-    path = Path(p)
-    return path if path.is_absolute() else (BASE_DIR / path)
+def secret(key: str, default: str = "") -> str:
+    """机密字段取值；空值或占位文案（含「在这里」/「你的key」）回退 default。"""
+    value = get(key)
+    if not value:
+        return default
+    text = str(value).strip()
+    if not text or "在这里" in text or "你的key" in text:
+        return default
+    return text

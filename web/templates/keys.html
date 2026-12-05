@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}设置 / API · {{ site_title }}{% endblock %}
+{% block bodyclass %}page-keys{% endblock %}
+{% block crumb %}设置 / API{% endblock %}
+
+{% block content %}
+<div class="keys-wrap">
+  <section class="paper-card keys-section">
+    <div class="keys-head">
+      <div>
+        <p class="kicker">ENDPOINTS · 免密钥直连</p>
+        <h2>三个 OpenAI 兼容入口</h2>
+      </div>
+    </div>
+    <p class="hint">本机单用户模式不校验 API Key（酒馆里随便填任意字符串即可）。</p>
+
+    <div class="endpoint-list" style="display:grid;gap:12px;margin-top:12px">
+      <div class="endpoint-item">
+        <div class="endpoint-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <strong>酒馆托管（/v1）</strong>
+            <div class="hint">云端写作 + 正则/locate 切分 + JEV 打分 + 本地改文；直接选云端模型名即可。</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <code>{{ st_base_url }}</code>
+            <button class="btn btn-ghost btn-sm" type="button" data-copy="{{ st_base_url }}">复制</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="endpoint-item">
+        <div class="endpoint-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <strong>原文改写（/core/v1）</strong>
+            <div class="hint">只发原文，路由器自动做 JEV 打分并拼接 INSTRUCTION.txt 送改文模型。</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <code>{{ core_base_url }}</code>
+            <button class="btn btn-ghost btn-sm" type="button" data-copy="{{ core_base_url }}">复制</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="endpoint-item">
+        <div class="endpoint-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <strong>裸改写模型（/rw/v1）</strong>
+            <div class="hint">Prompt 原样直发本地改文节点，不做额外拼装。</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <code>{{ raw_base_url }}</code>
+            <button class="btn btn-ghost btn-sm" type="button" data-copy="{{ raw_base_url }}">复制</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="paper-card keys-section" style="margin-top:18px">
+    <div class="keys-head">
+      <div>
+        <p class="kicker">CLOUD · 云端写作模型</p>
+        <h2>云端 API 配置</h2>
+      </div>
+      <span class="hint" id="cloudStatusBadge">
+        {% if cloud_key.configured %}已配置（{{ cloud_key.masked }}）{% else %}未配置 API Key{% endif %}
+      </span>
+    </div>
+    <p class="hint">保存后写入 <code>config.local.json</code> 并立即生效，支持公网 API 与本机/局域网中转。</p>
+
+    <form id="cloudForm" class="keys-form" style="display:grid;gap:12px;margin-top:12px">
+      <label class="field">
+        <span>Base URL（到 /v1 这一层）</span>
+        <input id="cloudBaseUrl" type="url" value="{{ cloud_key.base_url or default_cloud_base_url }}"
+               placeholder="{{ default_cloud_base_url }}">
+      </label>
+      <label class="field">
+        <span>API Key{% if cloud_key.configured %}（留空保持当前 {{ cloud_key.masked }} 不变）{% endif %}</span>
+        <input id="cloudApiKey" type="password" autocomplete="off"
+               placeholder="{% if cloud_key.configured %}留空保持当前密钥{% else %}sk-...{% endif %}">
+      </label>
+      <label class="field">
+        <span>默认云端模型（可选）</span>
+        <input id="cloudModel" type="text" value="{{ cloud_key.model }}"
+               placeholder="例如 deepseek-v4-pro">
+      </label>
+      <label class="field">
+        <span>手动模型列表（可选，逗号分隔；留空则自动拉取 /models）</span>
+        <input id="cloudModels" type="text" value="{{ cloud_key.models | join(', ') }}"
+               placeholder="留空自动拉取 /v1/models">
+      </label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary" type="submit" id="cloudSaveBtn">保存云端配置</button>
+        <button class="btn btn-ghost" type="button" id="cloudTestBtn">测试连接</button>
+        <button class="btn btn-ghost" type="button" id="cloudClearBtn">清除 Key</button>
+      </div>
+      <p class="hint" id="cloudMessage"></p>
+    </form>
+  </section>
+
+  <section class="paper-card keys-section" style="margin-top:18px">
+    <div class="keys-head">
+      <div>
+        <p class="kicker">SPLITTING · 正文切分模式</p>
+        <h2>正则切分 / Locate 模型</h2>
+      </div>
+      <span class="hint" id="locateModeBadge">
+        {% if locate_cfg.enabled %}当前：Locate 模型{% else %}当前：默认正则切分{% endif %}
+      </span>
+    </div>
+    <p class="hint">
+      默认使用内置正则预设适配保护状态栏/选项/变量块；如果本地启动了 <code>tools/serve_locate.py</code>，
+      可勾选下方开关改由 locate 模型定位正文。
+    </p>
+
+    <form id="locateForm" class="keys-form" style="display:grid;gap:12px;margin-top:12px">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+        <input id="locateEnabled" type="checkbox" {% if locate_cfg.enabled %}checked{% endif %}>
+        <span>启用 Locate 模型定位正文（关闭则默认走正则切分）</span>
+      </label>
+      <label class="field">
+        <span>Locate 服务地址</span>
+        <input id="locateBaseUrl" type="url" value="{{ locate_cfg.base_url }}"
+               placeholder="http://127.0.0.1:8894">
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+        <input id="locateFallback" type="checkbox" {% if locate_cfg.fallback_to_regex %}checked{% endif %}>
+        <span>Locate 服务不可用时自动回退到正则切分</span>
+      </label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary" type="submit" id="locateSaveBtn">保存切分配置</button>
+      </div>
+      <p class="hint" id="locateMessage"></p>
+    </form>
+  </section>
+
+  {% if instruction_text %}
+  <section class="paper-card keys-section" style="margin-top:18px">
+    <div class="keys-head">
+      <div>
+        <p class="kicker">PROMPT · 当前改文指令</p>
+        <h2>INSTRUCTION.txt</h2>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="button" data-copy-target="#instructionPreview">复制指令</button>
+    </div>
+    <pre id="instructionPreview" style="white-space:pre-wrap;font-size:13px;line-height:1.6;margin:10px 0 0">{{ instruction_text }}</pre>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/keys.js?v={{ asset_version('keys.js') }}" defer></script>
+{% endblock %}

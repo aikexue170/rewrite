@@ -20,41 +20,35 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
                     │              │ 原生思维链 → 实时显示
                     │              │ 正文 → 扣下，不显示
                     │
+                    ├──▶ 正文切分：默认正则预设适配（可选 locate2 0.8B 模型定位）
                     ├──▶ jevnovel 0.8B  逐句打分，拼成「原句【0.23】」
-                    └──▶ rewrite3 4B    整篇改文 + 改文思维链
+                    └──▶ rewrite 改文模型  整篇改文 + 改文思维链
 
 最终回到酒馆：云端原生思维链 → 〔rewrite3思维链〕 → 改文思维链 → 改写后的正文
 ```
 
-一句话：**云端负责写，本地 rewrite3 负责把「不像人写的」改掉，你在酒馆里只用看最终正文。**
+一句话：**云端负责写，本地改文模型负责把「不像人写的」改掉，你在酒馆里只用看最终正文。**
 
 云端模型的正文不会直接流出来污染屏幕；改文模型也不是外挂提示词——它是在 2 万条人类网文上专门训练过的，会把 AIGC 的八股句式、解释癖、注水描写识别出来再重写。
 
 ---
 
-## 效果
+## 新版核心特性（单机全功能版）
 
-自带体验前端，不用装酒馆就能直接玩（`http://127.0.0.1:8011/`）：
-
-![浅色模式](web/preview.png)
-
-深色模式：
-
-![深色模式](web/preview_dark.png)
-
-接入酒馆后，思考区会同时显示云端模型的原始思考和改文模型的思考，正文只出现改写后的结果。
-
----
-
-## 为什么用它
-
-- **双思维链同屏**：云端原生 CoT 和改文 CoT 都塞进酒馆的思考区，能看清「为什么这么改」。
-- **只改纯正文**：状态栏、HTML 面板、MVU 变量更新块、`<SUOT>` 选项、占位符这些结构内容**原样保留**，不会被改坏；认不出结构时整条跳过改文。
-- **剧情选项不会被改写**：结尾的 A/B/C 选项、编号台词会原样留着（这条是专门处理过的）。
-- **云端模型列表透传**：酒馆里的模型下拉直接来自云端 `/v1/models`，选 `deepseek-flash` 还是 `deepseek-v4-pro` 都行，不用在本地配模型名。
-- **失败了不会聊天爆炸**：改文模型挂了自动输出云端原文；jev 挂了全标 `【NA】` 继续改；云端挂了直接报错。
-- **自带测试前端**：贴一段 AIGC 文本就能体验改文模型，还有红绿灯显示「云端生成 / jev 打分 / 正文改写」进行到哪一步。
-- **Windows 也能跑**：带 `.bat` 一键脚本（Windows 上改文模型建议用 llama.cpp）。
+- **三套 OpenAI 兼容免鉴权入口**：
+  - `/v1`：**酒馆托管**（云端写作 + 正文切分 + JEV 打分 + 本地改文）。模型下拉沿用云端模型名直接透传，同时也兼容多改文模型的 `cloud/rewrite` 组合名。
+  - `/core/v1`：**原文改写**（只发原文，本机自动做 JEV 打分并拼接 `INSTRUCTION.txt`）。
+  - `/rw/v1`：**裸改写模型**（Prompt 原样直发本地改文节点）。
+- **默认正则切分 + 可选 locate 模型定位**：
+  - **默认走正则切分预设适配**：无需额外显存，状态栏、HTML 面板、MVU 变量更新块、`<SUOT>` 选项、占位符原样保留。
+  - **可选 locate2 0.8B 正文定位**：已将 `tools/serve_locate.py` 直接打包进仓库；启动后在网页「设置 / API」或 `config.json` 中开启 `locate.enabled = true` 即可切换为模型定位，并支持服务不可用时自动回退正则切分。
+- **双思维链同屏 & 并发队列**：云端原生 CoT 与改文 CoT 同屏展示；内置 FIFO 排队队列与多节点/多模型故障切换。
+- **零构建内置网页工作台**：
+  - `/` **改写台**：直接粘贴文本改写，自带 SQLite 历史记录（查看 / 重命名 / 删除）。
+  - `/keys` **设置 / API**：可视化配置与测试云端 API（写入 `config.local.json` 热生效）、一键切换「默认正则 / Locate 模型」、一键复制三套接入地址与 `INSTRUCTION.txt`。
+  - `/admin/logs` **运行状态 & 请求日志**：实时查看节点/JEV/切分模式状态、完整请求追踪日志、维护模式与优雅重启。
+- **失败不会聊天爆炸**：改文模型挂了自动透传云端原文（多段降级不丢后续段落）；JEV 挂了全标 `【NA】` 继续改；云端挂了直接报错。
+- **Windows / Linux 均开箱即用**：自带 `.sh` 与 `.bat` 一键启动脚本（改文模型、JEV、可选 locate、路由器本体）。
 
 ---
 
@@ -79,7 +73,7 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
 合集：[rewrite3 on Hugging Face](https://huggingface.co/collections/aikexue170/rewrite3-6ae8d2d4a8c5f6550fa5706f)
 
 > **显存要求比想象中低**：改文模型是 4B，Q4_K_M 约 2.6G、Q8 约 4.6G、FP8 约 5.5G；jev 0.8B 加开销约 2G。
-> **8G 卡就能爽玩，6G 卡极限也能跑，16G 就能随便跑**（再高只会更宽裕）。
+> **8G 卡就能爽玩，6G 卡极限也能跑，16G 就能随便跑**。如额外启用可选的 locate2 0.8B（bf16 约 1.7G），建议 12G 及以上显存。
 
 ---
 
@@ -96,12 +90,12 @@ python3 -m venv .venv
 
 > Windows：双击 `setup_windows.bat`，它会建好 venv 并装依赖。
 
-### 2. 起两个本地服务
+### 2. 起本地模型服务
 
 **改文模型**（llama.cpp 或 vLLM 二选一）：
 
 ```bash
-# llama.cpp（AMD/CPU/Windows 都能用）
+# llama.cpp（AMD/CPU/Windows 都能用；支持 ALIAS / CTX / NGL / EXTRA_ARGS）
 GGUF=/path/to/rewrite3-shorter-4B-Q8_0.gguf PORT=8080 tools/start_rewrite_llama.sh
 
 # 或 vLLM（NVIDIA，>=0.28，支持 MTP 投机解码）
@@ -116,29 +110,38 @@ pip install -r tools/requirements-jev.txt
 JEV_MODEL_DIR=/path/to/jev-0.8B-1007-fp8 PORT=8885 tools/start_jev.sh
 ```
 
+**（可选）locate2 正文定位**（与 JEV 共用同一 torch 环境；默认不启动也能直接走正则切分）：
+
+```bash
+LOCATE_MODEL_DIR=/path/to/locate2-bf16 PORT=8894 tools/start_locate.sh
+```
+
+Windows 对应脚本：`tools/start_rewrite_llama.bat`、`tools/start_jev.bat`、`tools/start_locate.bat`。
+
 ### 3. 填配置、启动
 
 ```bash
 cp config.example.json config.json
-# 编辑 config.json：填 cloud.api_key / cloud.base_url / cloud.model
-# 确认 rewrite.base_url 和 jev.base_url 指向上面两个服务
+# 编辑 config.json（或启动后在网页 http://127.0.0.1:8011/keys 直接填写云端 Key 与 Base URL）
 .venv/bin/python main.py
 ```
 
 启动后：
 
-- 浏览器体验前端 → **http://127.0.0.1:8011/**
+- 改写台 → **http://127.0.0.1:8011/**
+- 设置 / API（配置云端、切换正则/locate 模式）→ **http://127.0.0.1:8011/keys**
+- 运行状态与请求日志 → **http://127.0.0.1:8011/admin/logs**
 - 酒馆接入 → **http://127.0.0.1:8011/v1**
 
-### 4. 接入酒馆
+### 4. 接入酒馆（SillyTavern）
 
 | 项目 | 填什么 |
 |---|---|
 | 连接类型 | **Chat Completion** |
 | Source | **Custom (OpenAI-compatible)** |
 | Custom Endpoint | `http://127.0.0.1:8011/v1` |
-| API Key | 随便填（本服务不校验） |
-| 模型 | 下拉里选云端模型（`deepseek-flash` / `deepseek-v4-pro`…） |
+| API Key | 随便填（单机版不校验） |
+| 模型 | 下拉直接选云端模型（`deepseek-v4-pro` / `deepseek-flash`…） |
 
 手机/别的电脑连：`http://<你这台电脑的局域网IP>:8011/v1`，记得放行防火墙 8011 端口。
 
@@ -148,8 +151,8 @@ cp config.example.json config.json
 
 | 文件 | 内容 |
 |---|---|
-| [TECHNICAL.md](TECHNICAL.md) | 部署细节、配置项全表、结构保护原理、常见问题、实测数据 |
-| [SKILL.md](SKILL.md) | 给 AI coding agent 看的部署说明书（环境检查 → 下模型 → 配置 → 起服务 → 验证） |
+| [TECHNICAL.md](TECHNICAL.md) | 部署细节、配置项说明、结构保护原理、常见问题、实测数据 |
+| [SKILL.md](SKILL.md) | 给 AI coding agent 看的部署说明书 |
 | [AGENTS.md](AGENTS.md) | AGENTS 规范入口，指向 SKILL.md |
 
 ---
@@ -157,23 +160,16 @@ cp config.example.json config.json
 ## 常见问题
 
 **要多少显存？**
-改文模型是 4B，量化后非常小：Q4_K_M 约 2.6G、Q8 约 4.6G、FP8 约 5.5G；jev 0.8B 带开销约 2G。
+改文模型 4B 量化后约 2.6G～5.5G，jev 0.8B 约 2G：
+- **6G 卡**：Q4_K_M + 小上下文 + jev 同卡（默认正则切分，不需开 locate）。
+- **8G 卡**：Q4_K_M / Q8 + jev 同卡，爽玩。
+- **12G 及以上**：Q8 / FP8 + jev + 可选 locate2 0.8B，宽裕运行。
 
-- **6G 卡：极限能跑** —— Q4_K_M + 小上下文（`-c 4096`），jev 同卡，参数压到最省就行（能玩，别指望开大上下文）
-- **8G 卡：能爽玩** —— Q4_K_M（或 Q8 配小一点的上下文）+ jev 同卡
-- **12G 卡：很舒服** —— Q8 / FP8 + jev 同卡，上下文也能开大
-- **16G 及以上：随便跑** —— Q8 / FP8 / BF16 随便挑，吞吐和上下文都很宽裕
+**正则切分和 locate 模型怎么选？**
+默认 `locate.enabled = false`，使用内置正则预设适配，零额外显存占用且覆盖常见酒馆状态栏/变量块/选项；如果你有复杂自定义前端卡并启动了 `tools/start_locate.sh`，可在 `/keys` 页面或 `config.json` 一键切换为 locate 模型，且开启 `fallback_to_regex = true` 时服务离线会自动回退正则。
 
-**为什么正文等很久才出来？**
-这是「整篇模式」：云端写完后，改文模型要先写 3～4 千 token 的分析，再输出正文。等待期间思维链一直在动。想更快可以调 `pipeline.max_source_chars` 或关掉 `body_after_cot`。
-
-**改文会不会把状态栏/选项改坏？**
-不会。结构化内容会被识别为「保留段」逐字节保留，只有纯正文送改文；认不出结构时整条跳过并提示。
-
-**改文太狠、描写被砍了？**
-rewrite3 是 shorter 档（任务定义就是压短，0.4～1.0 倍），遇到 AI 味重的描写会砍得比较狠。想要保留长度等 keep 版模型。
-
-更多见 [TECHNICAL.md](TECHNICAL.md#常见问题)。
+**老版本的 `config.json` 还能用吗？**
+兼容。如果没写 `rewrite_nodes`，路由器会自动读取旧版 `rewrite.base_url` + `rewrite.model`；顶层 `host` / `port` 也继续兼容。
 
 ---
 
@@ -181,7 +177,7 @@ rewrite3 是 shorter 档（任务定义就是压短，0.4～1.0 倍），遇到 
 
 - 转发骨架 / SSE 思路参考了 [薯饼迭代器](https://github.com/aikexue170)（SillyTavern 分段创作转发）
 - 分句规则来自 revnovel_next 的 `jevd/sentences.py`
-- 改文模型与 jevnovel 由本项目配套训练、发布在 [Hugging Face](https://huggingface.co/aikexue170)
+- 改文模型、jevnovel 与 locate2 由本项目配套训练、发布在 [Hugging Face](https://huggingface.co/aikexue170)
 - 基座：Qwen3.5（权重遵循 Qwen 许可）
 
 代码可自用、可二改，转载/分发请保留出处；模型权重请遵循各自基座的许可证。

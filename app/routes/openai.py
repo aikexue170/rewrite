@@ -1,0 +1,329 @@
+"""OpenAI 兼容 API（单用户本地版，免鉴权）：
+- `/v1`：ST 托管（云端生成 + 正则/locate 切分 + JEV 打分 + 改文）；
+  模型名沿用现版本薯饼路由器习惯，直接透传云端模型名，也兼容 `cloud/rewrite` 组合名；
+- `/rw/v1`：裸改写模型端点（prompt 原样直发节点）；
+- `/core/v1`：原文改写端点（只发原文，服务端拼 INSTRUCTION + JEV 打分）。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Awaitable, Callable
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from app import (config, logs, models, nodes, pipeline, queue, rewrite, sse)
+from app.context import (LOCAL_USER, SOURCE_CORE_API, SOURCE_RAW_API,
+                         SOURCE_ST_API, build_context)
+from app.webcore import (
+    ApiError, NO_STORE, SSE_HEADERS, _cloud_settings,
+    _collect_completion, _completion_payload, _forward_params, _json_body,
+    _last_user_prompt, _max_chars, _openai_sse, _validated_messages,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class _RawOffline(RuntimeError):
+    """原始 API：没有在线节点支持该改写模型。"""
+
+
+class _RawQueueBusy(RuntimeError):
+    """原始 API：排队满 / 排队超时。"""
+
+
+async def v1_models():
+    """ST 托管 API 模型列表：沿用现版本习惯，直接透传云端 `/v1/models`。"""
+    cloud_secret, cloud_base_url, cloud_model_list = _cloud_settings()
+    cloud_list = await models.cloud_models(cloud_secret, cloud_base_url,
+                                           cloud_model_list)
+    data = [{"id": m, "object": "model", "created": 0, "owned_by": "cloud"}
+            for m in cloud_list]
+    return JSONResponse({"object": "list", "data": data}, headers=NO_STORE)
+
+
+async def v1_chat_completions(request: Request):
+    """ST 托管：云端模型 + 正则/locate + JEV 打分 + 改文，流式 / 非流式均兼容。"""
+    body = await _json_body(request)
+    requested_model = body.get("model")
+    if requested_model is not None and not isinstance(requested_model, str):
+        raise ApiError("model 必须是字符串", 400, code="invalid_model")
+
+    known_rewrites = await models.rewrite_models()
+    cloud_model, rewrite_model = models.resolve_st_model(requested_model,
+                                                         known_rewrites)
+    if not cloud_model:
+        raise ApiError("未指定云端模型，且 config.json 中未配置 cloud.model",
+                       400, code="invalid_model")
+
+    cloud_secret, cloud_base_url, _ = _cloud_settings()
+    if not cloud_secret:
+        raise ApiError("尚未配置云端 API Key，请先在 config.json 或「设置 / API」页填写。",
+                       400, type_="missing_cloud_key", code="missing_cloud_key")
+    if not cloud_base_url:
+        raise ApiError("尚未配置云端 Base URL，请先在 config.json 或「设置 / API」页填写。",
+                       400, type_="missing_cloud_url", code="missing_cloud_url")
+
+    messages = _validated_messages(body)
+    forwarded = _forward_params(body)
+
+    ctx = await build_context(user=dict(LOCAL_USER),
+                              cloud_model=cloud_model,
+                              rewrite_model=rewrite_model,
+                              cloud_base_url=cloud_base_url,
+                              cloud_key=cloud_secret,
+                              source=SOURCE_ST_API)
+    model_label = str(requested_model or cloud_model)
+    request_log = {"user": dict(LOCAL_USER),
+                   "source": SOURCE_ST_API,
+                   "cloud_model": cloud_model,
+                   "rewrite_model": rewrite_model}
+
+    stream = bool(body.get("stream", False))
+    if stream:
+        return StreamingResponse(
+            sse.stream_completion(ctx, messages, forwarded,
+                                  model_label=model_label,
+                                  request_log=request_log),
+            media_type="text/event-stream", headers=SSE_HEADERS)
+
+    content, reasoning, error = await _collect_completion(
+        sse.stream_completion(ctx, messages, forwarded,
+                              model_label=model_label,
+                              request_log=request_log))
+    if error is not None:
+        raise ApiError(error, 502, type_="upstream_error", code="upstream_error")
+    return JSONResponse(
+        _completion_payload(model_label, content, reasoning),
+        headers=NO_STORE)
+
+
+async def raw_models():
+    """原始 API 模型列表：只列在线改写模型（无云端）。"""
+    rewrite_model_list = await models.rewrite_models()
+    data = [{"id": model_name, "object": "model", "created": 0,
+             "owned_by": "revnovel"}
+            for model_name in rewrite_model_list]
+    payload: dict = {"object": "list", "data": data}
+    if not data:
+        payload["notice"] = "模型均不在线"
+    return JSONResponse(payload, headers=NO_STORE)
+
+
+def _node_key(node: nodes.NodeInfo) -> str:
+    return node.name or node.base_url
+
+
+async def _raw_other_node(rewrite_model: str,
+                          excluded: set[str]) -> nodes.NodeInfo | None:
+    candidates = [node for node in await nodes.online_nodes()
+                  if rewrite_model in (node.models or [])
+                  and _node_key(node) not in excluded]
+    if not candidates:
+        return None
+    return max(candidates, key=nodes.node_free)
+
+
+async def _raw_stream_with_nodes(rewrite_model: str, prompt: str,
+                                 emit: Callable[[str, str], Awaitable[None]]) -> str:
+    node = await nodes.pick_node(rewrite_model)
+    if node is None:
+        raise _RawOffline("改写模型均不在线")
+
+    async def on_reasoning(text: str) -> None:
+        await emit("reasoning", text)
+
+    async def on_content(text: str) -> None:
+        await emit("content", text)
+
+    nodes.node_begin(node)
+    try:
+        try:
+            return await rewrite.stream_rewrite(
+                prompt, base_url=node.base_url, model=rewrite_model,
+                on_reasoning=on_reasoning, on_content=on_content)
+        except Exception as exc:
+            logger.warning("原始 API 节点 %s 改写失败：%s", node.name, exc)
+            other = await _raw_other_node(rewrite_model, {_node_key(node)})
+            if other is None:
+                raise
+            await emit("reasoning",
+                       f"\n\n〔算力节点切换：{node.name} → {other.name}〕\n")
+            nodes.node_begin(other)
+            try:
+                return await rewrite.stream_rewrite(
+                    prompt, base_url=other.base_url, model=rewrite_model,
+                    on_reasoning=on_reasoning, on_content=on_content)
+            finally:
+                nodes.node_end(other)
+    finally:
+        nodes.node_end(node)
+
+
+async def _raw_complete(rewrite_model: str, prompt: str,
+                        emit: Callable[[str, str], Awaitable[None]]) -> str:
+    q = queue.get_queue()
+    try:
+        ticket = q.new_ticket()
+    except RuntimeError as exc:
+        raise _RawQueueBusy("排队请求过多，请稍后再试") from exc
+    try:
+        if not await q.wait(ticket):
+            raise _RawQueueBusy("排队超时，请稍后再试")
+        return await _raw_stream_with_nodes(rewrite_model, prompt, emit)
+    finally:
+        q.release(ticket)
+
+
+async def raw_chat_completions(request: Request):
+    """原始 API：托管改写模型裸端点（prompt 原样直发节点）。"""
+    body = await _json_body(request)
+    model = body.get("model")
+    if model is None:
+        online = await models.rewrite_models()
+        if not online:
+            raise ApiError("改写模型均不在线，请稍后再试", 503,
+                           type_="model_offline", code="model_offline")
+        model = online[0]
+    elif not isinstance(model, str) or not model.strip():
+        raise ApiError("缺少 model（改写模型名）", 400, code="invalid_model")
+    else:
+        model = model.strip()
+        if "/" in model:
+            raise ApiError("原始 API 的 model 应为改写模型名（不含 /）；"
+                           "酒馆托管请使用 /v1", 400, code="invalid_model")
+
+    prompt = _last_user_prompt(body)
+    stream = bool(body.get("stream", False))
+    request_log = {"user": dict(LOCAL_USER),
+                   "source": SOURCE_RAW_API, "rewrite_model": model,
+                   "prompt": prompt}
+
+    if stream:
+        return StreamingResponse(
+            _openai_sse(lambda emit: _raw_complete(model, prompt, emit), model,
+                        request_log=request_log),
+            media_type="text/event-stream", headers=SSE_HEADERS)
+
+    started_at = time.time()
+    reasoning_parts: list[str] = []
+    content_parts: list[str] = []
+
+    async def emit(kind: str, text: str) -> None:
+        if kind == "reasoning":
+            reasoning_parts.append(text)
+        elif kind == "content":
+            content_parts.append(text)
+
+    try:
+        body_text = await _raw_complete(model, prompt, emit)
+    except _RawOffline as exc:
+        raise ApiError(str(exc), 503, type_="model_offline",
+                       code="model_offline") from exc
+    except _RawQueueBusy as exc:
+        raise ApiError(str(exc), 503, type_="queue_busy", code="queue_busy") from exc
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError(f"改写请求失败：{exc}", 502, type_="upstream_error",
+                       code="rewrite_error") from exc
+    content = "".join(content_parts) or body_text
+    try:
+        await asyncio.to_thread(
+            logs.save, user=request_log["user"], source=SOURCE_RAW_API,
+            payload={"request": {"prompt": prompt},
+                     "response": {"content": content,
+                                  "reasoning": "".join(reasoning_parts)}},
+            rewrite_model=model, status="ok",
+            duration_s=time.time() - started_at)
+    except Exception:
+        logger.exception("请求日志写入失败（已忽略）")
+    return JSONResponse(_completion_payload(model, content,
+                                            "".join(reasoning_parts)),
+                        headers=NO_STORE)
+
+
+def _core_min_chars() -> int:
+    try:
+        value = int(config.get("protection.min_rewrite_chars", 60))
+    except (TypeError, ValueError):
+        value = 60
+    return max(0, value)
+
+
+async def core_models():
+    """原文改写 API 的模型列表：只列在线改写模型（无云端）。"""
+    rewrite_model_list = await models.rewrite_models()
+    data = [{"id": name, "object": "model", "created": 0,
+             "owned_by": "revnovel"}
+            for name in rewrite_model_list]
+    payload: dict = {"object": "list", "data": data}
+    if not data:
+        payload["notice"] = "模型均不在线"
+    return JSONResponse(payload, headers=NO_STORE)
+
+
+async def core_chat_completions(request: Request):
+    """原文改写 API（`/core/v1`）：只收原文，本机拼 INSTRUCTION + JEV 打分。"""
+    body = await _json_body(request)
+    stream = bool(body.get("stream", False))
+
+    model = body.get("model")
+    if model is not None:
+        if not isinstance(model, str) or not model.strip():
+            raise ApiError("model 必须是非空字符串", 400, code="invalid_model")
+        model = model.strip()
+        if "/" in model:
+            raise ApiError("这里填裸改写模型名（不含 /）；酒馆托管请用 /v1",
+                           400, code="invalid_model")
+
+    text = _last_user_prompt(body)
+    max_chars = _max_chars()
+    if len(text) > max_chars:
+        raise ApiError(f"太长了：单次最多 {max_chars} 字，请分段发",
+                       400, code="text_too_long")
+    min_chars = _core_min_chars()
+    if len(text) < min_chars:
+        raise ApiError(
+            f"太短了：至少 {min_chars} 字（更短的文本流水线会原样放过）",
+            400, code="text_too_short")
+
+    online = await models.rewrite_models()
+    if not online:
+        raise ApiError("改写模型均不在线，请稍后再试", 503,
+                       type_="model_offline", code="model_offline")
+    if model is None:
+        model = online[0]
+    elif model not in online:
+        raise ApiError(f"改写模型不在线：{model}（在线：{' / '.join(online)}）",
+                       400, code="model_not_found")
+
+    ctx = await build_context(dict(LOCAL_USER), rewrite_model=model,
+                              source=SOURCE_CORE_API)
+    request_log = {"user": dict(LOCAL_USER), "source": SOURCE_CORE_API,
+                   "prompt": text, "rewrite_model": model}
+
+    async def run(emit) -> dict:
+        stats: dict = {}
+        try:
+            stats = await pipeline.rewrite_text(ctx, text, emit, fallback=False)
+            return stats
+        finally:
+            trace = dict(getattr(ctx, "trace", {}) or {})
+            request_log["extra"] = {
+                "pipeline": trace,
+                "stats": stats or dict(trace.get("stats") or {}),
+            }
+
+    if stream:
+        return StreamingResponse(_openai_sse(run, model, request_log=request_log),
+                                 media_type="text/event-stream", headers=SSE_HEADERS)
+
+    content, reasoning, error = await _collect_completion(
+        _openai_sse(run, model, request_log=request_log))
+    if error is not None:
+        raise ApiError(error, 502, type_="upstream_error", code="rewrite_error")
+    return JSONResponse(_completion_payload(model, content, reasoning),
+                        headers=NO_STORE)

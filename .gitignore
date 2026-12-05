@@ -1,7 +1,10 @@
-.venv/
-config.json
 __pycache__/
 *.pyc
-tests/_router.log
+.venv/
+.pytest_cache/
+config.json
+config.local.json
+config.json.bak*
 debug/
-tests/_router.log
+var/
+*.log

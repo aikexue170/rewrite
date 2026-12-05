@@ -1,15 +1,28 @@
 {
-  "host": "0.0.0.0",
-  "port": 8011,
+  "_comment": "薯饼路由器配置示例：复制为 config.json 使用；个人机密与网页设置页保存的项会自动写进 config.local.json（覆盖同名键，不进版本库）。",
+  "site": {
+    "host": "0.0.0.0",
+    "port": 8011,
+    "title": "薯饼路由器"
+  },
   "cloud": {
+    "_comment": "云端 OpenAI 兼容端点（支持公网或本机/局域网中转）；/v1/models 会直接透传云端模型列表。",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "sk-你的key",
     "model": "deepseek-v4-pro",
+    "models": [],
+    "fallback_models": [
+      "deepseek-v4-pro",
+      "deepseek-flash"
+    ],
     "forward_params": null,
+    "drop_tool_params": true,
+    "backfill_reasoning_content": true,
     "timeout_s": 600,
     "min_max_tokens": 2048
   },
   "rewrite": {
+    "_comment": "改写采样参数与指令文件；若未配置 rewrite_nodes，则自动使用这里的 base_url + model 作为默认单节点。",
     "base_url": "http://127.0.0.1:8080/v1",
     "api_key": "",
     "model": "rewrite3-shorter-4B",
@@ -20,22 +33,43 @@
     "max_tokens": 6144,
     "timeout_s": 900
   },
+  "rewrite_nodes": [
+    {
+      "_comment": "可选多节点配置：支持多个本地/局域网改文服务与多模型；留空则自动回退上面的 rewrite.base_url + rewrite.model。",
+      "name": "local",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "models": [
+        "rewrite3-shorter-4B"
+      ],
+      "slots": 4,
+      "enabled": true
+    }
+  ],
   "jev": {
     "base_url": "http://127.0.0.1:8885",
     "timeout_s": 120,
     "chunk_chars": 300,
     "batch_units": 120
   },
+  "locate": {
+    "_comment": "可选正文定位模型（tools/serve_locate.py，端口 8894）。默认 enabled=false 走内置正则切分预设适配；启用后若服务不可用且 fallback_to_regex=true 则自动回退正则。",
+    "enabled": false,
+    "base_url": "http://127.0.0.1:8894",
+    "timeout_s": 30,
+    "fallback_to_regex": true
+  },
+  "queue": {
+    "concurrency": 4,
+    "wait_timeout_s": 60,
+    "poll_interval_s": 10,
+    "max_waiting": 50
+  },
   "pipeline": {
     "max_source_chars": 3000,
     "fallback_to_original": true,
     "rewrite_cot_header": "〔rewrite3思维链〕",
+    "queue_note_template": "〔排队中：前面还有 {n} 个请求〕",
     "body_after_cot": true
-  },
-  "sse": {
-    "heartbeat_interval_s": 5,
-    "chunk_size": 8,
-    "chunk_interval_s": 0.005
   },
   "protection": {
     "enabled": true,
@@ -43,6 +77,20 @@
     "max_segments": 4,
     "min_rewrite_chars": 60,
     "note_in_reasoning": true
+  },
+  "logging": {
+    "enabled": true,
+    "retention_days": 0,
+    "max_rows": 0
+  },
+  "limits": {
+    "max_chars": 20000,
+    "records_max_per_user": 100
+  },
+  "sse": {
+    "heartbeat_interval_s": 5,
+    "chunk_size": 8,
+    "chunk_interval_s": 0.005
   },
   "debug": {
     "dump": false

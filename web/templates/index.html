@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}rewrite模型在线品尝 · {{ site_title }}{% endblock %}
+{% block bodyclass %}page-rewrite{% endblock %}
+{% block crumb %}改写工作台{% endblock %}
+
+{% block topactions %}
+{% if rewrite_online %}
+<span class="topbar-status"><i class="live-dot" aria-hidden="true"></i>当前正在服务的算力节点数量：1</span>
+{% else %}
+<span class="topbar-status is-warn"><i class="live-dot is-warn" aria-hidden="true"></i>改写节点离线</span>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<section class="ws-workspace" id="rewritePage"
+         data-max-chars="{{ max_chars }}"
+         data-rewrite-online="{{ '1' if rewrite_online else '0' }}"
+         data-offline-hint="{{ offline_hint }}"
+         data-default-model="{{ rewrite_models[0] if rewrite_models else '' }}">
+
+  <header class="ws-head">
+    <div class="ws-heading">
+      <h1>rewrite模型在线品尝</h1>
+      <p class="ws-sub">不一定对所有文都改的好，所以大家发一些妙妙小文章大概率是效果神秘的。最匹配的还是酒馆中的aigc文段。</p>
+      <p class="ws-sub">（最好字多一点，rewrite4没怎么训练字少的可怜的那种怎么改。以及对基米改写效果不好，它本身的写作水平就是SOTA）</p>
+    </div>
+    <div class="ws-controls">
+      <label class="model-picker" for="modelSelect">
+        <span>改写模型</span>
+        <select id="modelSelect" aria-label="选择改写模型" {% if not rewrite_online %}disabled{% endif %}>
+          {% for model_name in rewrite_models %}
+          <option value="{{ model_name }}">{{ model_name }}</option>
+          {% endfor %}
+          {% if not rewrite_online %}
+          <option value="">模型均不在线</option>
+          {% endif %}
+        </select>
+      </label>
+      <span class="ws-status" id="rewriteStatus" role="status" aria-live="polite">待开始</span>
+    </div>
+  </header>
+
+  {% if not rewrite_online %}
+  <p class="notice notice-warn" role="status">{{ offline_hint or "模型均不在线：当前没有可用的改写节点，稍后再试。" }}</p>
+  {% endif %}
+
+  <div class="ws-grid">
+    <article class="ws-panel ws-editor" aria-labelledby="inputTitle">
+      <header class="ws-panel-head">
+        <div class="ws-panel-title"><span class="ws-index">01</span><span id="inputTitle">原文</span></div>
+        <div class="ws-panel-meta">
+          <span class="char-count" id="charCount">0 / {{ max_chars_display }}</span>
+          <span class="meta-sep">·</span>
+          <span>上限 {{ max_chars_display }} 字</span>
+        </div>
+      </header>
+      <div class="ws-panel-body">
+        <textarea id="sourceInput" class="ws-textarea" maxlength="{{ max_chars }}"
+                  spellcheck="false" aria-label="原文"
+                  placeholder="贴上要改的 AIGC 文本……&#10;&#10;右侧会实时出现改文思维链与改写正文。"></textarea>
+      </div>
+      <footer class="ws-panel-foot">
+        <div class="ws-foot-left">
+          <label class="ws-check">
+            <input type="checkbox" id="saveHistory" checked>
+            完成后保存到历史
+          </label>
+        </div>
+        <div class="ws-foot-right">
+          <span class="kbd">Ctrl / ⌘ + Enter</span>
+          <button class="btn btn-primary" id="rewriteBtn" type="button" disabled>开始改写</button>
+        </div>
+      </footer>
+    </article>
+
+    <article class="ws-panel ws-output-panel" aria-labelledby="outputTitle">
+      <header class="ws-panel-head">
+        <div class="ws-panel-title"><span class="ws-index">02</span><span id="outputTitle">改写结果</span></div>
+        <div class="ws-panel-meta ws-output-tools">
+          <span>思维链 → 正文</span>
+          <button class="btn btn-ghost btn-sm" type="button" id="copyOutputBtn"
+                  aria-label="复制改写正文" disabled>复制正文</button>
+        </div>
+      </header>
+      <div class="ws-panel-body">
+        <div class="output-scroll" id="outputScroll">
+          <div class="output-empty" id="outputEmpty">
+            <span class="ws-empty-seal" aria-hidden="true"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-mark"></use></svg></span>
+          </div>
+          <div class="reasoning-block" id="reasoningBlock" hidden>
+            <div class="reasoning-head">改文思维链</div>
+            <div class="reasoning-body" id="reasoningPanel"></div>
+          </div>
+          <div class="content-block" id="contentBlock" hidden>
+            <div class="content-head">改写正文</div>
+            <div class="content-body" id="contentPanel"></div>
+          </div>
+        </div>
+      </div>
+    </article>
+  </div>
+
+  <p class="hint ws-privacy-hint">原文只发给在线改写节点处理，不经过云端模型；历史记录可在左侧随时载入、重命名或删除。</p>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/rewrite.js?v={{ asset_version('rewrite.js') }}" defer></script>
+{% endblock %}
