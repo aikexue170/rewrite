@@ -25,7 +25,7 @@
     "_comment": "改写采样参数与指令文件；若未配置 rewrite_nodes，则自动使用这里的 base_url + model 作为默认单节点。",
     "base_url": "http://127.0.0.1:8080/v1",
     "api_key": "",
-    "model": "rewrite3-shorter-4B",
+    "model": "rewrite4-medium",
     "instruction_file": "INSTRUCTION.txt",
     "temperature": 0.9,
     "top_p": 0.95,
@@ -39,7 +39,7 @@
       "name": "local",
       "base_url": "http://127.0.0.1:8080/v1",
       "models": [
-        "rewrite3-shorter-4B"
+        "rewrite4-medium"
       ],
       "slots": 4,
       "enabled": true

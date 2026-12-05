@@ -7,7 +7,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/aikexue170/rewrite?style=flat-square)](https://github.com/aikexue170/rewrite/stargazers)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](TECHNICAL.md)
 [![SillyTavern](https://img.shields.io/badge/SillyTavern-Chat%20Completion-orange?style=flat-square)](TECHNICAL.md)
-[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97-Hugging%20Face-yellow?style=flat-square)](https://huggingface.co/aikexue170)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97-Hugging%20Face-yellow?style=flat-square)](https://huggingface.co/beileng)
 
 ---
 
@@ -54,15 +54,11 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
 
 ## 需要准备的模型（Hugging Face）
 
-改文模型（任选一个精度，越小越省显存）：
+改文模型（推荐最新 **rewrite4-medium**）：
 
-| 版本 | 链接 | 说明 |
+| 模型 | 链接 | 说明 |
 |---|---|---|
-| Q4_K_M | [rewrite3-4b-shorter-q4km](https://huggingface.co/aikexue170/rewrite3-4b-shorter-q4km) | 2.6G，llama.cpp，最省显存 |
-| Q8_0 | [rewrite3-4b-shorter-q8](https://huggingface.co/aikexue170/rewrite3-4b-shorter-q8) | 4.6G，llama.cpp，画质/体积平衡 |
-| FP8 | [rewrite3-4b-shorter-fp8](https://huggingface.co/aikexue170/rewrite3-4b-shorter-fp8) | 5.5G，vLLM（NVIDIA） |
-| NVFP4 | [rewrite3-4b-shorter-nvfp4](https://huggingface.co/aikexue170/rewrite3-4b-shorter-nvfp4) | 4.0G，vLLM（NVIDIA Blackwell） |
-| BF16 | [rewrite3-4b-shorter-bf16](https://huggingface.co/aikexue170/rewrite3-4b-shorter-bf16) | 8.7G，原始权重（含 MTP 头） |
+| rewrite4-medium (IQ4_XS) | [beileng/rewrite4-medium-iq4xs](https://huggingface.co/beileng/rewrite4-medium-iq4xs) | `rewrite4-medium-IQ4_XS.gguf`（约 13.4G），llama.cpp，16G 显存刚好塞得下（其他精度见 [beileng 主页](https://huggingface.co/beileng)） |
 
 打分模型：
 
@@ -70,10 +66,7 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
 |---|---|---|
 | jevnovel 3 0.8B FP8 | [jev-novel-3-0.8b-fp8](https://huggingface.co/aikexue170/jev-novel-3-0.8b-fp8) | 逐句判「烂完了」概率，2G 显存就够 |
 
-合集：[rewrite3 on Hugging Face](https://huggingface.co/collections/aikexue170/rewrite3-6ae8d2d4a8c5f6550fa5706f)
-
-> **显存要求比想象中低**：改文模型是 4B，Q4_K_M 约 2.6G、Q8 约 4.6G、FP8 约 5.5G；jev 0.8B 加开销约 2G。
-> **8G 卡就能爽玩，6G 卡极限也能跑，16G 就能随便跑**。如额外启用可选的 locate2 0.8B（bf16 约 1.7G），建议 12G 及以上显存。
+> **显存建议**：`rewrite4-medium-IQ4_XS.gguf` 约 13.4G，配 jev 0.8B（约 2G），**16G 显存刚好塞得下**（再高显存可按需选 Q4_K_M / Q8_0 / FP8 / BF16，见 [beileng 主页](https://huggingface.co/beileng)）。
 
 ---
 
@@ -96,10 +89,10 @@ python3 -m venv .venv
 
 ```bash
 # llama.cpp（AMD/CPU/Windows 都能用；支持 ALIAS / CTX / NGL / EXTRA_ARGS）
-GGUF=/path/to/rewrite3-shorter-4B-Q8_0.gguf PORT=8080 tools/start_rewrite_llama.sh
+GGUF=/path/to/rewrite4-medium-IQ4_XS.gguf PORT=8080 tools/start_rewrite_llama.sh
 
-# 或 vLLM（NVIDIA，>=0.28，支持 MTP 投机解码）
-MODEL_DIR=/path/to/rewrite3-shorter-4B-FP8 PORT=8080 tools/start_rewrite_vllm.sh
+# 或 vLLM（NVIDIA，>=0.28，适合高显存跑 FP8/BF16）
+MODEL_DIR=/path/to/rewrite4-medium-fp8 PORT=8080 tools/start_rewrite_vllm.sh
 ```
 
 **jevnovel 打分**（需要单独的 torch 环境）：
@@ -163,10 +156,7 @@ cp config.example.json config.json
 ## 常见问题
 
 **要多少显存？**
-改文模型 4B 量化后约 2.6G～5.5G，jev 0.8B 约 2G：
-- **6G 卡**：Q4_K_M + 小上下文 + jev 同卡（默认正则切分，不需开 locate）。
-- **8G 卡**：Q4_K_M / Q8 + jev 同卡，爽玩。
-- **12G 及以上**：Q8 / FP8 + jev + 可选 locate2 0.8B，宽裕运行。
+推荐的 `rewrite4-medium`（IQ4_XS 精度约 13.4G）加上 jev 0.8B（约 2G），**16G 显存刚好塞得下**（默认走正则 + 预设适配，不额外占显存）；显存更高可以换 Q4_K_M / Q8_0 / FP8，显存更紧可以把 jev 放到 CPU（`DEVICE=cpu`）。
 
 **正则切分和 locate 模型怎么选？**
 默认 `locate.enabled = false`（不启用 locate），使用内置正则 + `preset_specs` 预设适配，零额外显存占用且覆盖常见酒馆状态栏/变量块/选项；如果你有小尺寸 locate 模型（比如几十 MB 级别）或者 GPU 显存充裕，可以让 AI agent 帮你启动 `tools/start_locate.sh/.bat` 并在 `/keys` 或 `config.json` 里开启 `locate.enabled = true`（同时默认开启 `fallback_to_regex = true`，服务离线会自动回退正则）。
