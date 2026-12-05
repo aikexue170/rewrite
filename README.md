@@ -110,11 +110,14 @@ pip install -r tools/requirements-jev.txt
 JEV_MODEL_DIR=/path/to/jev-0.8B-1007-fp8 PORT=8885 tools/start_jev.sh
 ```
 
-**（可选）locate2 正文定位**（与 JEV 共用同一 torch 环境；默认不启动也能直接走正则切分）：
+**（可选）locate2 正文定位**（与 JEV 共用同一 torch 环境；默认不启动也能直接走正则/预设切分）：
 
 ```bash
+# 默认 DEVICE=cpu（不抢 16G 显存）；显存充裕时可传 DEVICE=cuda:0
 LOCATE_MODEL_DIR=/path/to/locate2-bf16 PORT=8894 tools/start_locate.sh
 ```
+
+> **默认运行设备说明**：`start_jev.sh/.bat` 默认 `DEVICE=cuda:0`（约占 2G 显存，也可改 `DEVICE=cpu`）；`start_locate.sh/.bat` 默认 `DEVICE=cpu`（避免 16G 显存下装完改文模型 + JEV 后爆显存，显存富裕可改 `DEVICE=cuda:0`）。
 
 Windows 对应脚本：`tools/start_rewrite_llama.bat`、`tools/start_jev.bat`、`tools/start_locate.bat`。
 

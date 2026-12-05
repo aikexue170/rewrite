@@ -78,6 +78,12 @@
     "min_rewrite_chars": 60,
     "note_in_reasoning": true
   },
+  "presets": {
+    "_comment": "ST 预设正则适配（preset_specs/*.json）；默认开启，配合 protection 保护复杂前端卡与思考块。",
+    "enabled": true,
+    "dir": "preset_specs",
+    "note_in_reasoning": false
+  },
   "logging": {
     "enabled": true,
     "retention_days": 0,

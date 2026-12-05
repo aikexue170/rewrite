@@ -5,7 +5,8 @@ set -e
 PYTHON="${PYTHON:-python3}"
 LOCATE_MODEL_DIR="${LOCATE_MODEL_DIR:?请设置 LOCATE_MODEL_DIR（locate2 0.8B 模型目录）}"
 PORT="${PORT:-8894}"
-DEVICE="${DEVICE:-cuda:0}"
+# 16G 显存下改文模型 + JEV 往往已接近上限，因此 locate 默认走 cpu；显存富裕可设 DEVICE=cuda:0
+DEVICE="${DEVICE:-cpu}"
 MAX_LEN="${MAX_LEN:-8000}"
 BATCH="${BATCH:-4}"
 WINDOW_MS="${WINDOW_MS:-30}"

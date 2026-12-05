@@ -11,7 +11,8 @@ if "%LOCATE_MODEL_DIR%"=="" (
 )
 if "%PYTHON%"=="" set "PYTHON=python"
 if "%PORT%"=="" set "PORT=8894"
-if "%DEVICE%"=="" set "DEVICE=cuda:0"
+rem 16G 显存下改文模型 + JEV 往往已接近上限，因此 locate 默认走 cpu；显存富裕可设 set DEVICE=cuda:0
+if "%DEVICE%"=="" set "DEVICE=cpu"
 if "%MAX_LEN%"=="" set "MAX_LEN=8000"
 if "%BATCH%"=="" set "BATCH=4"
 if "%WINDOW_MS%"=="" set "WINDOW_MS=30"

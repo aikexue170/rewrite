@@ -33,8 +33,8 @@ import logging
 import time
 from typing import Awaitable, Callable
 
-from . import (cloud, config, jev, locate, models, nodes, notices, queue,
-               rewrite, splitter)
+from . import (cloud, config, jev, locate, models, nodes, notices, presets,
+               queue, rewrite, splitter)
 from .protection import Part, Plan, plan_reply
 from .rewrite import load_instruction
 
@@ -131,6 +131,77 @@ def _protection_cfg() -> dict:
         "max_segments": _as_int(cfg.get("max_segments"), 4),
         "min_rewrite_chars": _as_int(cfg.get("min_rewrite_chars"), 60),
     }
+
+
+def _presets_cfg() -> dict:
+    cfg = _config_value("presets", {}) or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    return {
+        "enabled": _as_bool(cfg.get("enabled"), True),
+        "note_in_reasoning": _as_bool(cfg.get("note_in_reasoning"), False),
+    }
+
+
+_REASONING_BODY_STARTS = ("<dream_plot", "<content", "<正文", "<maintext")
+
+
+def _body_from_reasoning(text: str,
+                         spec: presets.PresetSpec | None = None) -> str:
+    if not text:
+        return ""
+    if spec is not None and spec.plain_body_after:
+        best = -1
+        for anchor in spec.plain_body_after:
+            index = text.rfind(anchor)
+            if index > best:
+                best = index
+        if best >= 0:
+            candidate = text[best:].strip()
+            if candidate:
+                return candidate
+    best = -1
+    for marker in _REASONING_BODY_STARTS:
+        index = text.find(marker)
+        if index >= 0 and (best < 0 or index < best):
+            best = index
+    if best < 0:
+        return ""
+    return text[best:].strip()
+
+
+def _plan_with_regex_presets(body: str, messages: list[dict] | None, *,
+                             protection_on: bool, protection_cfg: dict,
+                             ctx) -> tuple[Plan | None, presets.Match | None]:
+    """默认正则切分路径：先匹配 ST 预设 spec，未命中或切不出再回退通用 protection。"""
+    if not protection_on:
+        return locate.whole_plan(body), None
+    min_chars = int(protection_cfg["min_rewrite_chars"])
+    preset_match = None
+    if _presets_cfg()["enabled"]:
+        try:
+            preset_match = presets.match(messages=messages, text=body,
+                                         specs=presets.load_specs())
+        except Exception:                  # noqa: BLE001 - 预设匹配失败绝不毁请求
+            logger.exception("预设匹配异常，回退通用保护层")
+    if preset_match is not None:
+        plan = presets.plan_reply(body, preset_match.spec,
+                                  protection_cfg=protection_cfg,
+                                  min_rewrite_chars=min_chars)
+        if plan is not None:
+            _trace(ctx, "preset", {
+                "id": preset_match.spec.id,
+                "name": preset_match.spec.name,
+                "channel": preset_match.channel,
+                "score": preset_match.score,
+            })
+            logger.info("预设命中：%s（%s，score=%.0f），可改正文 %d / %d 字符",
+                        preset_match.spec.name, preset_match.channel,
+                        preset_match.score, plan.prose_chars, len(body))
+            return plan, preset_match
+        logger.info("预设 %s 已匹配但切不出正文区，回退通用保护层",
+                    preset_match.spec.id)
+    return plan_reply(body, **protection_cfg), preset_match
 
 
 def _trace(ctx, key, value) -> None:
@@ -643,9 +714,11 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
             finally:
                 await emit("stage", "locate:done")
             if result.status == "error" and locate.fallback_to_regex():
-                logger.warning("locate 服务不可用，自动回退到正则切分：%s", result.reason)
+                logger.warning("locate 服务不可用，自动回退到正则/预设切分：%s", result.reason)
                 _trace(ctx, "locate_fallback", "regex")
-                plan = plan_reply(body, **protection_cfg) if protection_on else locate.whole_plan(body)
+                plan, _ = _plan_with_regex_presets(
+                    body, messages, protection_on=protection_on,
+                    protection_cfg=protection_cfg, ctx=ctx)
             else:
                 plan, thinking = locate.build_plan(
                     body, result, protection_cfg=protection_cfg,
@@ -663,10 +736,50 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
             else:
                 raise RuntimeError("云端模型没有返回正文")
     else:
-        if not body:
-            raise RuntimeError("云端模型没有返回正文")
         _trace(ctx, "locate_mode", "regex")
-        plan = plan_reply(body, **protection_cfg) if protection_on else locate.whole_plan(body)
+        pcfg = _presets_cfg()
+        preset_match = None
+        if pcfg["enabled"]:
+            try:
+                preset_match = presets.match(messages=messages, text=body,
+                                             specs=presets.load_specs())
+            except Exception:              # noqa: BLE001
+                logger.exception("预设匹配异常，按无预设处理")
+        spec = preset_match.spec if preset_match is not None else None
+        leaked, body = presets.strip_thinking(body, spec)
+        if leaked:
+            _trace(ctx, "thinking_stripped_chars", len(leaked))
+            logger.info("正文里混入的模型思考已剥离 %d 字符", len(leaked))
+            await emit("reasoning", leaked)
+            had_cot = True
+        body = body.strip()
+        if not body:
+            body = _body_from_reasoning("".join(reasoning_buf), spec)
+            if not body:
+                raise RuntimeError("云端模型没有返回正文")
+            had_cot = True
+            _trace(ctx, "body_from_reasoning", True)
+            logger.info("云端正文为空，已从思维链里抽出正文 %d 字符", len(body))
+        if preset_match is not None and pcfg["note_in_reasoning"]:
+            await emit("reasoning",
+                       f"\n\n〔已识别预设：{preset_match.spec.name}〕\n")
+        if not protection_on:
+            plan = locate.whole_plan(body)
+        elif preset_match is not None:
+            plan = presets.plan_reply(
+                body, preset_match.spec, protection_cfg=protection_cfg,
+                min_rewrite_chars=int(protection_cfg["min_rewrite_chars"]))
+            if plan is not None:
+                _trace(ctx, "preset", {
+                    "id": preset_match.spec.id,
+                    "name": preset_match.spec.name,
+                    "channel": preset_match.channel,
+                    "score": preset_match.score,
+                })
+            else:
+                plan = plan_reply(body, **protection_cfg)
+        else:
+            plan = plan_reply(body, **protection_cfg)
 
     if thinking:
         _trace(ctx, "thinking_stripped_chars", len(thinking))
