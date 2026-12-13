@@ -81,7 +81,11 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
 | **RTX 5080 / 5070 Ti / 9070 XT (16G)** | `llama.cpp`，传 `NCMOE=20`（自动附带 `--moe-cache-mib 1536`） | **75 ~ 125 tok/s** |
 | **RTX 5070 / 4070 (12G) + 32G DDR5** | `llama.cpp`，传 `NCMOE=32`（JEV 建议放 CPU） | **55 ~ 95 tok/s** |
 
-> **排雷**：如果 RTX 5070/4090 等消费级显卡只跑出 **10~20 tok/s**，或开启 MTP 反而变慢，**绝不是正常现象**！99% 是因为：① `llama.cpp`/`vLLM` 版本太旧（必须升级到 2026-12 最新版）；② 错误地调低了 `-ngl` 把 MTP 头踢到了 CPU；③ 上下文 `-c` 开太大溢出到了 Windows 共享显存。
+> **排雷**：如果 RTX 5070/4090 等消费级显卡只跑出 **10~20 tok/s**，**绝不是正常现象**！常见元凶：① `llama.cpp`/`vLLM` 版本太旧（必须升级到 2026-12 最新版）；② 错误调低了 `-ngl` 把 MTP 头踢到 CPU；③ 上下文 `-c` 开太大溢出到 Windows 共享显存。
+>
+> **关于 `llama.cpp` 下 MTP 负优化的特别说明**：
+> - `llama.cpp` 的 `--spec-draft-sampling` 默认是 `greedy`（只猜 `argmax`），而 `rewrite4-flash` 推荐 `temperature=1.0, min_p=0.08` 随机采样，两者冲突会导致接受率腰斩！仓库脚本已默认加上 `--spec-draft-sampling probabilistic --spec-draft-p-min 0` 解决此问题。
+> - 当 `NCMOE > 0`（12G/16G 显存把部分 MoE 卸载到内存）时，一次校验多个 token 会触发 256 选 8 专家的并集访存放大（从内存读取接近 2 倍专家），因此脚本在 `NCMOE > 0` 时默认自动将 `MTP_TOKENS` 降为 `1`；若内存带宽较紧，也可传 `MTP_TOKENS=0` 对比实测。
 
 ---
 

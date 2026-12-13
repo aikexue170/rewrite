@@ -24,7 +24,14 @@ CTX="${CTX:-16384}"
 NGL="${NGL:-99}"
 NCMOE="${NCMOE:-0}"
 MOE_CACHE_MIB="${MOE_CACHE_MIB:-1536}"
-MTP_TOKENS="${MTP_TOKENS:-2}"
+MTP_TOKENS="${MTP_TOKENS:-}"
+if [ -z "$MTP_TOKENS" ]; then
+  if [ "$NCMOE" != "0" ]; then
+    MTP_TOKENS="1"
+  else
+    MTP_TOKENS="2"
+  fi
+fi
 LLAMA_SERVER="${LLAMA_SERVER:-llama-server}"
 
 ARGS=(
@@ -46,7 +53,7 @@ if [ "$NCMOE" != "0" ]; then
 fi
 
 if [ "$MTP_TOKENS" != "0" ]; then
-  ARGS+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_TOKENS")
+  ARGS+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_TOKENS" --spec-draft-sampling probabilistic --spec-draft-p-min 0)
 fi
 
 # shellcheck disable=SC2086
