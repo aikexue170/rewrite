@@ -85,6 +85,7 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
 >
 > **关于 `llama.cpp` 下 MTP 负优化的特别说明**：
 > - `llama.cpp` 的 `--spec-draft-sampling` 默认是 `greedy`（只猜 `argmax`），而 `rewrite4-flash` 推荐 `temperature=1.0, min_p=0.08` 随机采样，两者冲突会导致接受率腰斩！仓库脚本已默认加上 `--spec-draft-sampling probabilistic --spec-draft-p-min 0` 解决此问题。
+> - **不要开启 KV Cache 量化**（如 `-ctk q8_0` / `-ctv q8_0` / `q4_0` 等）：社区实测开启 KV 量化会导致 MTP 接受率暴跌，**保持 KV Cache 默认原始精度（`f16`）**接受率才能正常！
 > - 当 `NCMOE > 0`（12G/16G 显存把部分 MoE 卸载到内存）时，一次校验多个 token 会触发 256 选 8 专家的并集访存放大（从内存读取接近 2 倍专家），因此脚本在 `NCMOE > 0` 时默认自动将 `MTP_TOKENS` 降为 `1`；若内存带宽较紧，也可传 `MTP_TOKENS=0` 对比实测。
 
 ---

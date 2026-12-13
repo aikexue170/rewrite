@@ -42,7 +42,10 @@ llama-server --version || vllm --version
 4. **平台选型**：
    - **Windows 12G/16G/24G 显卡（含 RTX 5070/5080/4090）**：直接用**原生 Windows `llama.cpp` + `Q4_K_M GGUF`**，不要强行上 vLLM。
    - **Linux 或 Windows WSL2 + RTX 5090 (32G) / Blackwell 专业卡**：可用 `vLLM >= 0.35` 跑 `NVFP4`（32G 显存需加 `--cpu-offload-gb 22 --cpu-offload-params ple`）。
-5. **`llama.cpp` 开启 MTP 必须加 `--spec-draft-sampling probabilistic --spec-draft-p-min 0`**：`llama.cpp` 默认 `--spec-draft-sampling greedy`（只猜 argmax），与 `rewrite4-flash` 的 `temp=1.0, min_p=0.08` 随机采样严重冲突，会导致 MTP 负优化！另外在 `NCMOE > 0`（部分 MoE 卸载到内存）时，256 选 8 MoE 一次校验多 token 会放大 DDR 访存并集，此时应使用 `--spec-draft-n-max 1`（脚本已自动切换）或实测对比 `MTP_TOKENS=0`。
+5. **`llama.cpp` 开启 MTP 必须加 `--spec-draft-sampling probabilistic --spec-draft-p-min 0`，且严禁开启 KV Cache 量化**：
+   - `llama.cpp` 默认 `--spec-draft-sampling greedy`（只猜 argmax），与 `rewrite4-flash` 的 `temp=1.0, min_p=0.08` 随机采样严重冲突，会导致 MTP 负优化；
+   - **严禁加 `-ctk` / `-ctv`（如 `q8_0` / `q4_0`）做 KV Cache 量化**，实测 KV 量化会导致 MTP 接受率暴跌，必须保持默认原始精度（`f16`）；
+   - 在 `NCMOE > 0`（部分 MoE 卸载到内存）时，256 选 8 MoE 一次校验多 token 会放大 DDR 访存并集，此时应使用 `--spec-draft-n-max 1`（脚本已自动切换）或实测对比 `MTP_TOKENS=0`。
 6. **严禁向用户宣称“10~20 tok/s 是正常的”**：请对照下表验收真实速度！
 
 | 硬件档位 | `llama.cpp` 推荐参数（仓库脚本已内置 PLE + MTP=2） | 单并发正常 TPS |
@@ -149,7 +152,7 @@ curl -N -X POST http://127.0.0.1:8011/api/rewrite \
 
 | 症状 | 原因 | 处理 |
 |---|---|---|
-| 吐字只有 10~20 tok/s 或 MTP 负优化 | 调低 `-ngl` / 共享显存溢出 / 未加 `probabilistic` / `NCMOE>0` 时 `n-max` 过大 | 升级 2026-12 最新 `llama.cpp`；保持 `-ngl 99` + `-ot "per_layer_token_embd=CPU"`；开 MTP 必加 `--spec-draft-sampling probabilistic --spec-draft-p-min 0`；`NCMOE > 0` 时用 `MTP_TOKENS=1` 或对比 `MTP_TOKENS=0` |
+| 吐字只有 10~20 tok/s 或 MTP 负优化 | 调低 `-ngl` / 共享显存溢出 / 未加 `probabilistic` / 开启了 KV 量化 / `NCMOE>0` 时 `n-max` 过大 | 升级 2026-12 最新 `llama.cpp`；保持 `-ngl 99` + `-ot "per_layer_token_embd=CPU"`；开 MTP 必加 `--spec-draft-sampling probabilistic --spec-draft-p-min 0`；**不要开 `-ctk`/`-ctv` KV 量化（保持原始精度）**；`NCMOE > 0` 时用 `MTP_TOKENS=1` 或对比 `MTP_TOKENS=0` |
 | 云端 401/403 | `cloud.api_key` 错误 | 让用户重新填写或在 `/keys` 测试保存 |
 | 改文 404 / model not found | 节点 `--alias` 与 `presets.*.upstream_model` 不一致 | 确认 llama-server/vLLM 启动参数为 `rewrite4-flash` |
 | jev 全标 `【NA】` | jev 未起或地址不对 | 检查 `curl http://127.0.0.1:8885/health` |

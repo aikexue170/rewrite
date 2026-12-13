@@ -16,6 +16,7 @@
 #
 # 可选环境变量：PORT(8080)、ALIAS(rewrite4-flash)、CTX(16384)、NGL(99)、
 #              NCMOE(0)、MOE_CACHE_MIB(1536)、MTP_TOKENS(2，设 0 关闭)、EXTRA_ARGS
+# 注意：请勿通过 EXTRA_ARGS 开启 KV Cache 量化（如 -ctk/-ctv q8_0/q4_0），实测会导致 MTP 接受率暴跌！
 set -e
 GGUF="${GGUF:-$HOME/models/rewrite4-flash-v18-Q4_K_M.gguf}"
 PORT="${PORT:-8080}"
