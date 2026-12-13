@@ -11,8 +11,11 @@
 
   const { toast, api, copyText, formatTime } = window.RVN;
 
+  const CUSTOM_PROMPT_STORAGE_KEY = "rvn.custom_rewrite_v1";
+
   function initRewritePage(page) {
     const maxChars = Number(page.dataset.maxChars) || 20000;
+    const maxInstructionChars = Number(page.dataset.maxInstructionChars) || 4000;
     const online = page.dataset.rewriteOnline === "1";
     const offlineHint = page.dataset.offlineHint || "";
 
@@ -33,11 +36,299 @@
     const historyEmpty = $("#historyEmpty");
     const recordCount = $("#recordCount");
 
+    const advancedToggleBtn = $("#advancedToggleBtn");
+    const advancedToggleLabel = $("#advancedToggleLabel");
+    const advancedModal = $("#advancedModal");
+    const advancedCloseBtn = $("#advancedCloseBtn");
+    const advancedDoneBtn = $("#advancedDoneBtn");
+    const advancedStateBadge = $("#advancedStateBadge");
+    const enableCustomPrompt = $("#enableCustomPrompt");
+    const enableJevScore = $("#enableJevScore");
+    const customPromptInput = $("#customPromptInput");
+    const promptCharCount = $("#promptCharCount");
+    const resetPromptBtn = $("#resetPromptBtn");
+
+    let jumpBottomBtn = $("#jumpBottomBtn");
+    if (!jumpBottomBtn && outputScroll && outputScroll.parentElement) {
+      jumpBottomBtn = document.createElement("button");
+      jumpBottomBtn.type = "button";
+      jumpBottomBtn.id = "jumpBottomBtn";
+      jumpBottomBtn.className = "btn btn-ghost btn-sm output-jump-btn";
+      jumpBottomBtn.setAttribute("aria-label", "回到底部并继续跟随");
+      jumpBottomBtn.textContent = "回到底部 ↓";
+      jumpBottomBtn.hidden = true;
+      outputScroll.parentElement.appendChild(jumpBottomBtn);
+    }
+
     let streaming = false;
+    let hasContentText = false;
     let currentRecordId = null;
     let historyItems = [];
 
     if (!source || !button) return;
+
+    let instructionBundle = { default: "", models: {} };
+    const rawInstNode = $("#defaultInstructionsData");
+    if (rawInstNode && rawInstNode.textContent) {
+      try {
+        const parsed = JSON.parse(rawInstNode.textContent);
+        if (parsed && typeof parsed === "object") instructionBundle = parsed;
+      } catch (_err) { /* ignore malformed json */ }
+    }
+
+    function getDefaultInstruction() {
+      const selected = modelSelect ? modelSelect.value : "";
+      if (selected && instructionBundle.models && instructionBundle.models[selected]) {
+        return String(instructionBundle.models[selected]);
+      }
+      return String(instructionBundle.default || "");
+    }
+
+    function isPromptModified() {
+      if (!customPromptInput) return false;
+      return customPromptInput.value !== getDefaultInstruction();
+    }
+
+    function isJevModified() {
+      if (!enableJevScore) return false;
+      return !enableJevScore.checked;
+    }
+
+    function isCustomActive() {
+      if (!enableCustomPrompt || !enableCustomPrompt.checked) return false;
+      return isPromptModified() || isJevModified();
+    }
+
+    function saveAdvancedDraft() {
+      if (!customPromptInput || !enableCustomPrompt || !enableJevScore) return;
+      try {
+        if (!enableCustomPrompt.checked && !isPromptModified() && !isJevModified()) {
+          window.localStorage.removeItem(CUSTOM_PROMPT_STORAGE_KEY);
+          return;
+        }
+        window.localStorage.setItem(CUSTOM_PROMPT_STORAGE_KEY, JSON.stringify({
+          enabled: Boolean(enableCustomPrompt.checked),
+          useJev: Boolean(enableJevScore.checked),
+          prompt: customPromptInput.value,
+        }));
+      } catch (_err) { /* privacy mode ignore */ }
+    }
+
+    function syncAdvancedUI() {
+      if (!customPromptInput) return;
+      const len = customPromptInput.value.length;
+      if (promptCharCount) {
+        promptCharCount.textContent = len.toLocaleString() + " / " + maxInstructionChars.toLocaleString();
+        promptCharCount.classList.toggle("is-over", len > maxInstructionChars);
+      }
+      const active = isCustomActive();
+      const switchedOn = Boolean(enableCustomPrompt && enableCustomPrompt.checked);
+      if (advancedToggleBtn) advancedToggleBtn.classList.toggle("is-active", active);
+      if (advancedToggleLabel) advancedToggleLabel.textContent = active ? "高级 · 已自定义" : "高级";
+      if (advancedStateBadge) {
+        if (active) {
+          advancedStateBadge.textContent = "自定义生效中";
+        } else if (switchedOn) {
+          advancedStateBadge.textContent = "与官方默认一致";
+        } else {
+          advancedStateBadge.textContent = "官方默认";
+        }
+        advancedStateBadge.classList.toggle("is-active", active);
+      }
+    }
+
+    function loadAdvancedDraft() {
+      if (!customPromptInput) return;
+      const fallbackPrompt = getDefaultInstruction();
+      let restored = null;
+      try {
+        const raw = window.localStorage.getItem(CUSTOM_PROMPT_STORAGE_KEY);
+        if (raw) restored = JSON.parse(raw);
+      } catch (_err) { restored = null; }
+
+      if (restored && typeof restored === "object" && typeof restored.prompt === "string" && restored.prompt.trim()) {
+        customPromptInput.value = restored.prompt;
+        if (enableJevScore) enableJevScore.checked = restored.useJev !== false;
+        if (enableCustomPrompt) enableCustomPrompt.checked = Boolean(restored.enabled);
+      } else {
+        customPromptInput.value = fallbackPrompt;
+        if (enableJevScore) enableJevScore.checked = true;
+        if (enableCustomPrompt) enableCustomPrompt.checked = false;
+      }
+      syncAdvancedUI();
+    }
+
+    function openAdvancedModal() {
+      if (!advancedModal) return;
+      advancedModal.hidden = false;
+      if (advancedToggleBtn) advancedToggleBtn.setAttribute("aria-expanded", "true");
+      syncAdvancedUI();
+      if (customPromptInput) customPromptInput.focus();
+    }
+
+    function closeAdvancedModal() {
+      if (!advancedModal || advancedModal.hidden) return;
+      advancedModal.hidden = true;
+      if (advancedToggleBtn) {
+        advancedToggleBtn.setAttribute("aria-expanded", "false");
+        advancedToggleBtn.focus();
+      }
+    }
+
+    function resetAdvancedToDefault() {
+      if (!customPromptInput) return;
+      customPromptInput.value = getDefaultInstruction();
+      if (enableJevScore) enableJevScore.checked = true;
+      if (enableCustomPrompt) enableCustomPrompt.checked = false;
+      try {
+        window.localStorage.removeItem(CUSTOM_PROMPT_STORAGE_KEY);
+      } catch (_err) { /* ignore */ }
+      syncAdvancedUI();
+      toast("已恢复官方默认提示词");
+    }
+
+    const STICKY_BOTTOM_PX = 48;
+
+    function createStickyScroller(el, onFollowChange) {
+      let autoFollow = true;
+      let lastKnownTop = 0;
+      let rafId = 0;
+      let touchY = null;
+      let holdingScrollbar = false;
+
+      function isNearBottom() {
+        if (!el) return true;
+        return el.scrollHeight - el.clientHeight - el.scrollTop <= STICKY_BOTTOM_PX;
+      }
+
+      function setFollowing(next) {
+        const val = Boolean(next);
+        if (autoFollow === val) return;
+        autoFollow = val;
+        if (!autoFollow && rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (typeof onFollowChange === "function") onFollowChange(autoFollow);
+      }
+
+      function applyBottom() {
+        if (!el) return;
+        el.scrollTop = el.scrollHeight;
+        lastKnownTop = el.scrollTop;
+      }
+
+      if (el) {
+        el.addEventListener("wheel", (event) => {
+          if (event.deltaY < 0) setFollowing(false);
+        }, { passive: true });
+
+        el.addEventListener("touchstart", (event) => {
+          if (event.touches && event.touches.length === 1) {
+            touchY = event.touches[0].clientY;
+          }
+        }, { passive: true });
+        el.addEventListener("touchmove", (event) => {
+          if (touchY === null || !event.touches || event.touches.length !== 1) return;
+          const nextY = event.touches[0].clientY;
+          const dy = nextY - touchY;
+          touchY = nextY;
+          if (dy > 3) setFollowing(false);
+        }, { passive: true });
+        el.addEventListener("touchend", () => { touchY = null; }, { passive: true });
+        el.addEventListener("touchcancel", () => { touchY = null; }, { passive: true });
+
+        el.addEventListener("pointerdown", (event) => {
+          if (event.target === el && event.offsetX >= el.clientWidth) {
+            holdingScrollbar = true;
+          }
+        });
+        const clearHold = () => {
+          if (!holdingScrollbar) return;
+          holdingScrollbar = false;
+          setFollowing(isNearBottom());
+        };
+        window.addEventListener("pointerup", clearHold, { passive: true });
+        window.addEventListener("pointercancel", clearHold, { passive: true });
+
+        el.addEventListener("scroll", () => {
+          const currentTop = el.scrollTop;
+          if (currentTop < lastKnownTop - 2) {
+            lastKnownTop = currentTop;
+            setFollowing(false);
+            return;
+          }
+          lastKnownTop = currentTop;
+          if (holdingScrollbar) {
+            setFollowing(isNearBottom());
+          } else if (!autoFollow && isNearBottom()) {
+            setFollowing(true);
+          }
+        }, { passive: true });
+      }
+
+      return {
+        isFollowing() {
+          return autoFollow;
+        },
+        pause() {
+          setFollowing(false);
+        },
+        follow() {
+          if (!el || !autoFollow || holdingScrollbar) return;
+          if (rafId) return;
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            if (!autoFollow || holdingScrollbar) return;
+            applyBottom();
+          });
+        },
+        scrollToBottom() {
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          setFollowing(true);
+          applyBottom();
+          if (typeof onFollowChange === "function") onFollowChange(true);
+        },
+        reset(follow = true) {
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          lastKnownTop = el ? el.scrollTop : 0;
+          autoFollow = Boolean(follow);
+          if (typeof onFollowChange === "function") onFollowChange(autoFollow);
+        },
+      };
+    }
+
+    let outputScroller = null;
+    let reasoningScroller = null;
+
+    function syncJumpButton() {
+      if (!jumpBottomBtn || !outputScroll || !outputScroller) return;
+      const canScroll = outputScroll.scrollHeight > outputScroll.clientHeight + STICKY_BOTTOM_PX;
+      jumpBottomBtn.hidden = !(streaming && !outputScroller.isFollowing() && canScroll);
+    }
+
+    outputScroller = createStickyScroller(outputScroll, () => {
+      syncJumpButton();
+    });
+    reasoningScroller = createStickyScroller(reasoningPanel, (following) => {
+      if (!following) outputScroller.pause();
+    });
+
+    if (jumpBottomBtn) {
+      jumpBottomBtn.addEventListener("click", () => {
+        if (contentBlock && contentBlock.hidden) {
+          reasoningScroller.scrollToBottom();
+        }
+        outputScroller.scrollToBottom();
+        syncJumpButton();
+      });
+    }
 
     function syncButton() {
       const size = source.value.trim().length;
@@ -68,26 +359,48 @@
       contentBlock.hidden = false;
     }
 
+    function appendText(el, text) {
+      if (!el || !text) return;
+      el.appendChild(document.createTextNode(text));
+    }
+
     function syncCopyButton() {
-      if (copyButton) copyButton.disabled = !online || !contentPanel.textContent.trim();
+      if (copyButton) copyButton.disabled = !online || !hasContentText;
     }
 
     function appendReasoning(text) {
       showReasoning();
-      reasoningPanel.textContent += text;
+      appendText(reasoningPanel, text);
     }
 
-    function scrollOutput() {
-      outputScroll.scrollTop = outputScroll.scrollHeight;
+    function appendContent(text) {
+      showContent();
+      appendText(contentPanel, text);
+      if (!hasContentText && text && text.trim()) {
+        hasContentText = true;
+        syncCopyButton();
+      }
+    }
+
+    function followOutput(includeReasoning = false) {
+      if (includeReasoning) reasoningScroller.follow();
+      outputScroller.follow();
+      syncJumpButton();
     }
 
     function resetOutput() {
       reasoningPanel.textContent = "";
       contentPanel.textContent = "";
+      hasContentText = false;
       reasoningBlock.hidden = true;
       contentBlock.hidden = true;
       outputEmpty.hidden = false;
+      if (outputScroll) outputScroll.scrollTop = 0;
+      if (reasoningPanel) reasoningPanel.scrollTop = 0;
+      reasoningScroller.reset(true);
+      outputScroller.reset(true);
       syncCopyButton();
+      syncJumpButton();
     }
 
     const STAGE_LABELS = {
@@ -107,14 +420,12 @@
       switch (event.kind) {
         case "reasoning":
           appendReasoning(event.text || "");
-          scrollOutput();
+          followOutput(true);
           if (status.textContent === "待开始") setStatus("生成中", "active");
           break;
         case "content":
-          showContent();
-          contentPanel.textContent += event.text || "";
-          syncCopyButton();
-          scrollOutput();
+          appendContent(event.text || "");
+          followOutput(false);
           break;
         case "stage":
           setStatus(STAGE_LABELS[event.text] || event.text || "处理中", "active");
@@ -125,7 +436,7 @@
         case "error":
           setStatus("出错", "error");
           appendReasoning("\n\n〔" + (event.message || "改写失败") + "〕");
-          scrollOutput();
+          followOutput(true);
           break;
         case "done":
           finishRun(event);
@@ -140,6 +451,7 @@
       syncButton();
       if (event.ok === false) {
         setStatus("出错", "error");
+        syncJumpButton();
         return;
       }
       setStatus("完成", "");
@@ -147,7 +459,8 @@
         currentRecordId = event.record.id;
         loadHistory();
       }
-      scrollOutput();
+      followOutput(false);
+      syncJumpButton();
     }
 
     async function startRewrite() {
@@ -166,13 +479,32 @@
         toast("太长了：单次最多 " + maxChars.toLocaleString() + " 字", true);
         return;
       }
+      const payload = { text, save: Boolean(saveHistory && saveHistory.checked) };
+      if (modelSelect && modelSelect.value) payload.model = modelSelect.value;
+      if (enableCustomPrompt && enableCustomPrompt.checked && customPromptInput) {
+        const customInst = customPromptInput.value;
+        if (!customInst.trim()) {
+          toast("自定义提示词不能为空，请填写或点击「复原默认」", true);
+          openAdvancedModal();
+          return;
+        }
+        if (customInst.length > maxInstructionChars) {
+          toast("自定义提示词太长了：最多 " + maxInstructionChars.toLocaleString() + " 字", true);
+          openAdvancedModal();
+          return;
+        }
+        if (isPromptModified()) {
+          payload.instruction = customInst;
+        }
+        if (isJevModified()) {
+          payload.use_jev = false;
+        }
+      }
+
       resetOutput();
       streaming = true;
       syncButton();
       setStatus("连接中…", "active");
-
-      const payload = { text, save: Boolean(saveHistory && saveHistory.checked) };
-      if (modelSelect && modelSelect.value) payload.model = modelSelect.value;
 
       try {
         const response = await fetch("/api/rewrite", {
@@ -216,6 +548,7 @@
       } finally {
         streaming = false;
         syncButton();
+        syncJumpButton();
       }
     }
 
@@ -298,6 +631,7 @@
         reasoningBlock.hidden = true;
         showContent();
         contentPanel.textContent = record.output || "";
+        hasContentText = Boolean((record.output || "").trim());
         syncCopyButton();
         setStatus("已载入历史记录 · " + formatTime(record.created_at), "");
         if (modelSelect && record.meta && record.meta.model) {
@@ -306,6 +640,8 @@
         }
         renderHistory(historyItems);
         outputScroll.scrollTop = 0;
+        outputScroller.reset(false);
+        syncJumpButton();
       } catch (error) {
         toast(error.message, true);
       }
@@ -348,6 +684,73 @@
 
     /* ---- 事件绑定 ---- */
 
+    if (advancedToggleBtn) {
+      advancedToggleBtn.addEventListener("click", () => {
+        if (advancedModal && !advancedModal.hidden) closeAdvancedModal();
+        else openAdvancedModal();
+      });
+    }
+    if (advancedCloseBtn) advancedCloseBtn.addEventListener("click", closeAdvancedModal);
+    if (advancedDoneBtn) advancedDoneBtn.addEventListener("click", closeAdvancedModal);
+    if (advancedModal) {
+      advancedModal.addEventListener("click", (event) => {
+        if (event.target === advancedModal) closeAdvancedModal();
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && advancedModal && !advancedModal.hidden) {
+        event.preventDefault();
+        closeAdvancedModal();
+      }
+    });
+    if (customPromptInput) {
+      customPromptInput.addEventListener("input", () => {
+        if (enableCustomPrompt && isPromptModified()) {
+          enableCustomPrompt.checked = true;
+        }
+        syncAdvancedUI();
+        saveAdvancedDraft();
+      });
+      customPromptInput.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+          event.preventDefault();
+          closeAdvancedModal();
+          startRewrite();
+        }
+      });
+    }
+    if (enableCustomPrompt) {
+      enableCustomPrompt.addEventListener("change", () => {
+        syncAdvancedUI();
+        saveAdvancedDraft();
+      });
+    }
+    if (enableJevScore) {
+      enableJevScore.addEventListener("change", () => {
+        if (enableCustomPrompt && isJevModified()) {
+          enableCustomPrompt.checked = true;
+        }
+        syncAdvancedUI();
+        saveAdvancedDraft();
+      });
+    }
+    if (resetPromptBtn) {
+      resetPromptBtn.addEventListener("click", resetAdvancedToDefault);
+    }
+    if (modelSelect) {
+      let prevModelDefault = getDefaultInstruction();
+      modelSelect.addEventListener("change", () => {
+        const nextDefault = getDefaultInstruction();
+        if (customPromptInput && (!enableCustomPrompt || !enableCustomPrompt.checked)
+            && customPromptInput.value === prevModelDefault) {
+          customPromptInput.value = nextDefault;
+        }
+        prevModelDefault = nextDefault;
+        syncAdvancedUI();
+      });
+    }
+    loadAdvancedDraft();
+
     source.addEventListener("input", updateCounter);
     source.addEventListener("keydown", (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -368,6 +771,7 @@
       // 离线：直接在「改写正文」区展示提示（不发请求、不落库）
       showContent();
       contentPanel.textContent = offlineHint;
+      hasContentText = Boolean(offlineHint.trim());
       syncCopyButton();
     }
     loadHistory();

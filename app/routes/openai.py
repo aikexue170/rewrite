@@ -35,13 +35,23 @@ class _RawQueueBusy(RuntimeError):
 
 
 async def v1_models():
-    """ST 托管 API 模型列表：沿用现版本习惯，直接透传云端 `/v1/models`。"""
+    """ST 托管 API 模型列表：与公益站同步，暴露「云端模型 × 在线改写模型（含温度档位）」组合；
+    若本地改写节点离线，则温和回退列出云端模型名。
+    """
     cloud_secret, cloud_base_url, cloud_model_list = _cloud_settings()
+    combo_list = await models.combos(cloud_secret, cloud_base_url,
+                                     cloud_model_list)
+    if combo_list:
+        data = [{"id": m, "object": "model", "created": 0, "owned_by": "revnovel"}
+                for m in combo_list]
+        return JSONResponse({"object": "list", "data": data}, headers=NO_STORE)
     cloud_list = await models.cloud_models(cloud_secret, cloud_base_url,
                                            cloud_model_list)
     data = [{"id": m, "object": "model", "created": 0, "owned_by": "cloud"}
             for m in cloud_list]
-    return JSONResponse({"object": "list", "data": data}, headers=NO_STORE)
+    payload: dict = {"object": "list", "data": data}
+    payload["notice"] = "本地改写模型未连接，当前仅列出云端模型"
+    return JSONResponse(payload, headers=NO_STORE)
 
 
 async def v1_chat_completions(request: Request):
@@ -191,8 +201,8 @@ async def raw_chat_completions(request: Request):
         raise ApiError("缺少 model（改写模型名）", 400, code="invalid_model")
     else:
         model = model.strip()
-        if "/" in model:
-            raise ApiError("原始 API 的 model 应为改写模型名（不含 /）；"
+        if "/" in model and not models.is_tiered_rewrite_model(model):
+            raise ApiError("原始 API 的 model 应为改写模型名（不含 /，温度档位后缀除外）；"
                            "酒馆托管请使用 /v1", 400, code="invalid_model")
 
     prompt = _last_user_prompt(body)
@@ -275,8 +285,8 @@ async def core_chat_completions(request: Request):
         if not isinstance(model, str) or not model.strip():
             raise ApiError("model 必须是非空字符串", 400, code="invalid_model")
         model = model.strip()
-        if "/" in model:
-            raise ApiError("这里填裸改写模型名（不含 /）；酒馆托管请用 /v1",
+        if "/" in model and not models.is_tiered_rewrite_model(model):
+            raise ApiError("这里填改写模型名（如 rewrite4-flash/中温）；酒馆托管请用 /v1",
                            400, code="invalid_model")
 
     text = _last_user_prompt(body)

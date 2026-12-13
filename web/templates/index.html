@@ -14,6 +14,7 @@
 {% block content %}
 <section class="ws-workspace" id="rewritePage"
          data-max-chars="{{ max_chars }}"
+         data-max-instruction-chars="{{ max_instruction_chars or 4000 }}"
          data-rewrite-online="{{ '1' if rewrite_online else '0' }}"
          data-offline-hint="{{ offline_hint }}"
          data-default-model="{{ rewrite_models[0] if rewrite_models else '' }}">
@@ -36,6 +37,11 @@
           {% endif %}
         </select>
       </label>
+      <button class="btn btn-ghost btn-sm ws-adv-btn" type="button" id="advancedToggleBtn"
+              aria-haspopup="dialog" aria-expanded="false" aria-controls="advancedModal">
+        <span class="ws-adv-dot" aria-hidden="true"></span>
+        <span id="advancedToggleLabel">高级</span>
+      </button>
       <span class="ws-status" id="rewriteStatus" role="status" aria-live="polite">待开始</span>
     </div>
   </header>
@@ -96,11 +102,61 @@
             <div class="content-body" id="contentPanel"></div>
           </div>
         </div>
+        <button class="btn btn-ghost btn-sm output-jump-btn" type="button" id="jumpBottomBtn"
+                aria-label="回到底部并继续跟随" hidden>回到底部 ↓</button>
       </div>
     </article>
   </div>
 
   <p class="hint ws-privacy-hint">原文只发给在线改写节点处理，不经过云端模型；历史记录可在左侧随时载入、重命名或删除。</p>
+
+  <div class="adv-modal-backdrop" id="advancedModal" role="dialog" aria-modal="true"
+       aria-labelledby="advancedModalTitle" hidden>
+    <div class="adv-modal-card">
+      <header class="adv-modal-head">
+        <div class="adv-modal-title-wrap">
+          <span class="ws-index">ADV</span>
+          <h2 id="advancedModalTitle">高级设置 · 自定义提示词</h2>
+          <span class="adv-badge" id="advancedStateBadge">官方默认</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" id="advancedCloseBtn"
+                aria-label="关闭高级设置">关闭</button>
+      </header>
+
+      <div class="adv-modal-toolbar">
+        <div class="adv-switches">
+          <label class="ws-check">
+            <input type="checkbox" id="enableCustomPrompt">
+            启用自定义提示词
+          </label>
+          <label class="ws-check">
+            <input type="checkbox" id="enableJevScore" checked>
+            附带 JEV 逐句打分【0.xxx】
+          </label>
+        </div>
+        <div class="adv-toolbar-right">
+          <span class="char-count" id="promptCharCount">0 / {{ max_instruction_chars_display or '4,000' }}</span>
+          <button class="btn btn-ghost btn-sm" type="button" id="resetPromptBtn">复原默认</button>
+        </div>
+      </div>
+
+      <div class="adv-modal-body">
+        <textarea id="customPromptInput" class="adv-textarea"
+                  maxlength="{{ max_instruction_chars or 4000 }}"
+                  spellcheck="false" aria-label="系统提示词"
+                  placeholder="输入自定义改写系统提示词……"></textarea>
+      </div>
+
+      <footer class="adv-modal-foot">
+        <p class="adv-foot-hint">发送时会在提示词末尾自动拼接待改写原文；关闭自定义或点击「复原默认」即回到官方提示词。</p>
+        <div class="adv-foot-actions">
+          <button class="btn btn-primary btn-sm" type="button" id="advancedDoneBtn">完成</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <script type="application/json" id="defaultInstructionsData">{{ (default_instructions_json or '{"default":"","models":{}}') | safe }}</script>
 </section>
 {% endblock %}
 

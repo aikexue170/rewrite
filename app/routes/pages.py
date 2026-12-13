@@ -1,12 +1,13 @@
 """网页路由（单用户本地版）：改写台 / 设置与 API / 接入教程 / 健康检查。"""
 from __future__ import annotations
 
+import json
 import logging
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from app import config, locate, models, notices, rewrite
+from app import config, locate, models, rewrite
 from app.webcore import (
     NO_STORE, VERSION, _cloud_settings, _config_str,
     _mask_secret, _max_chars, _render,
@@ -23,11 +24,32 @@ async def index_page(request: Request) -> HTMLResponse:
     """改写台：左侧输入 / 右侧流式输出 / 历史侧栏。"""
     rewrite_model_list = await models.rewrite_models()
     max_chars = _max_chars()
+    default_instructions: dict[str, str] = {}
+    fallback_instruction = ""
+    try:
+        fallback_instruction = rewrite.load_instruction()
+    except rewrite.RewriteError:
+        fallback_instruction = ""
+    for m in rewrite_model_list:
+        try:
+            default_instructions[m] = rewrite.load_instruction(m)
+        except rewrite.RewriteError:
+            default_instructions[m] = fallback_instruction
+    instructions_payload = {
+        "default": fallback_instruction,
+        "models": default_instructions,
+    }
     return _render(
         request, "index.html", active="rewrite",
         rewrite_models=rewrite_model_list,
         rewrite_online=bool(rewrite_model_list),
-        offline_hint=notices.OFFLINE_HINT if not rewrite_model_list else "",
+        offline_hint=(
+            "本地改写模型未连接，请先启动改写服务（llama.cpp / vLLM）后再试。"
+            if not rewrite_model_list else ""
+        ),
+        default_instructions_json=json.dumps(instructions_payload, ensure_ascii=False),
+        max_instruction_chars=4000,
+        max_instruction_chars_display="4,000",
         max_chars=max_chars, max_chars_display=f"{max_chars:,}")
 
 

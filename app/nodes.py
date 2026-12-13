@@ -65,11 +65,22 @@ def _configured_nodes() -> list[NodeInfo]:
     if result:
         return result
 
-    # 兼容旧版单节点配置：rewrite.base_url + rewrite.model
+    # 兼容单节点配置：rewrite.base_url + rewrite.display_models / rewrite.model
     legacy_url = str(config.get("rewrite.base_url") or "").strip().rstrip("/")
     if not legacy_url:
         return []
-    legacy_model = str(config.get("rewrite.model") or "").strip() or "rewrite"
+    legacy_models: list[str] = []
+    display = config.get("rewrite.display_models")
+    if isinstance(display, list):
+        for m in display:
+            text = str(m or "").strip()
+            if text and text not in legacy_models:
+                legacy_models.append(text)
+    legacy_model = str(config.get("rewrite.model") or "").strip()
+    if legacy_model and legacy_model not in legacy_models:
+        legacy_models.append(legacy_model)
+    if not legacy_models:
+        legacy_models = ["rewrite"]
     try:
         legacy_slots = int(config.get("queue.concurrency") or 4)
     except (TypeError, ValueError):
@@ -77,7 +88,7 @@ def _configured_nodes() -> list[NodeInfo]:
     return [NodeInfo(
         name="local",
         base_url=legacy_url,
-        models=[legacy_model],
+        models=legacy_models,
         slots=max(1, legacy_slots),
         schedule=None,
         enabled=True,

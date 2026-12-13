@@ -106,6 +106,20 @@ async def cloud_models(api_key: str | None = None,
     return list(fetched)
 
 
+TEMP_TIER_SUFFIXES = ("/低温", "/中温", "/高温")
+
+
+def is_tiered_rewrite_model(model_id: str) -> bool:
+    """判断是否为单改写模型带温度档位后缀（如 `rewrite4-flash/低温`），而非 `cloud/rewrite` 组合。"""
+    if not isinstance(model_id, str):
+        return False
+    for sfx in TEMP_TIER_SUFFIXES:
+        if model_id.endswith(sfx):
+            base = model_id[: -len(sfx)]
+            return bool(base) and ("/" not in base)
+    return False
+
+
 def configured_rewrite_models() -> list[str]:
     """配置中所有启用的改写模型名（不探活，保序去重）。"""
     out: list[str] = []
@@ -117,11 +131,18 @@ def configured_rewrite_models() -> list[str]:
 
 
 async def rewrite_models() -> list[str]:
-    """当前在线节点上报的改写模型名（去重排序）。"""
-    found: set[str] = set()
+    """当前在线节点上报的改写模型名（若配置了 rewrite.display_models 则按该顺序展示在线项，否则去重排序）。"""
+    online_set: set[str] = set()
     for node in await nodes.online_nodes():
-        found.update(node.models or [])
-    return sorted(found)
+        online_set.update(node.models or [])
+    if not online_set:
+        return []
+    display = config.get("rewrite.display_models")
+    if isinstance(display, list) and display:
+        ordered = [str(m) for m in display if str(m) in online_set]
+        if ordered:
+            return ordered
+    return sorted(online_set)
 
 
 async def combos(cloud_key: str | None = None,
@@ -133,8 +154,16 @@ async def combos(cloud_key: str | None = None,
 
 
 def parse_combo(model_id: str) -> tuple[str, str] | None:
+    """解析 `"<cloud>/<rewrite>"`（兼容 `"<cloud>/<rewrite>/低温|中温|高温"`）→ (cloud, rewrite)。"""
     if not isinstance(model_id, str):
         return None
+    for sfx in TEMP_TIER_SUFFIXES:
+        if model_id.endswith(sfx):
+            head = model_id[: -len(sfx)]
+            cloud, separator, base_rewrite = head.rpartition("/")
+            if not separator or not cloud or not base_rewrite:
+                return None
+            return cloud, base_rewrite + sfx
     cloud, separator, rewrite = model_id.rpartition("/")
     if not separator or not cloud or not rewrite:
         return None
@@ -145,9 +174,8 @@ def resolve_st_model(requested_model: str | None,
                      known_rewrites: list[str] | None = None) -> tuple[str, str | None]:
     """解析 `/v1` 请求的 model 字段 → `(cloud_model, rewrite_model)`。
 
-    - 优先按现版本薯饼路由器习惯：直接把 `requested_model` 当作云端模型名，
-      `rewrite_model` 为 None（由流水线自动选默认/首个在线改写模型）；
-    - 如果 `requested_model` 是 `cloud/rewrite` 且后段命中已知改写模型，则拆分返回；
+    - 支持公益站风格的 `cloud/rewrite` 及 `cloud/rewrite/低温|中温|高温`（后段命中已知改写模型时拆分）；
+    - 也兼容直接传云端模型名（`rewrite_model` 为 None，由流水线自动选默认/首个在线改写模型）；
     - `requested_model` 为空时回退配置 `cloud.model`。
     """
     text = (requested_model or "").strip()
@@ -156,6 +184,9 @@ def resolve_st_model(requested_model: str | None,
         return default_cloud, None
 
     known = set(known_rewrites or []) | set(configured_rewrite_models())
+    presets = config.get("rewrite.presets")
+    if isinstance(presets, dict):
+        known.update(str(k) for k in presets.keys() if k)
     parsed = parse_combo(text)
     if parsed is not None and parsed[1] in known:
         return parsed[0], parsed[1]

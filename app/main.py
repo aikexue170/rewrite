@@ -15,12 +15,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import (cloud, config, logs, maintenance, records, rewrite, runtime)
+from app import (cloud, config, logs, records, rewrite, runtime)
 from app.routes.admin import (
     admin_log_detail_page, admin_logs_page, admin_purge_page,
     api_admin_log, api_admin_log_delete, api_admin_logs,
-    api_admin_maintenance, api_admin_purge, api_admin_restart,
-    api_admin_status,
+    api_admin_purge, api_admin_status,
 )
 from app.routes.openai import (
     core_chat_completions, core_models, raw_chat_completions, raw_models,
@@ -81,14 +80,6 @@ def create_app() -> FastAPI:
 
     @application.middleware("http")
     async def _headers_middleware(request: Request, call_next):
-        if maintenance.is_draining() and maintenance.is_heavy_path(request.url.path):
-            runtime.note_request(request.url.path, 503)
-            return JSONResponse(
-                {"error": {"message": "服务维护中，请稍后再试",
-                           "type": "service_unavailable",
-                           "code": "service_draining"}},
-                status_code=503,
-                headers={**NO_STORE, "Retry-After": "30"})
         response = await call_next(request)
         runtime.note_request(request.url.path, response.status_code)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -146,10 +137,6 @@ def create_app() -> FastAPI:
                               methods=["POST"])
     application.add_api_route("/api/admin/status", api_admin_status,
                               methods=["GET"])
-    application.add_api_route("/api/admin/maintenance", api_admin_maintenance,
-                              methods=["POST"])
-    application.add_api_route("/api/admin/restart", api_admin_restart,
-                              methods=["POST"])
 
     # ---- 健康检查
     application.add_api_route("/health", health, methods=["GET"])

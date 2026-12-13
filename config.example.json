@@ -6,7 +6,7 @@
     "title": "薯饼路由器"
   },
   "cloud": {
-    "_comment": "云端 OpenAI 兼容端点（支持公网或本机/局域网中转）；/v1/models 会直接透传云端模型列表。",
+    "_comment": "云端 OpenAI 兼容端点（支持公网或本机/局域网中转）；/v1/models 会自动组合云端模型 × 在线改写模型（含温度档位）。",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "sk-你的key",
     "model": "deepseek-v4-pro",
@@ -22,24 +22,89 @@
     "min_max_tokens": 2048
   },
   "rewrite": {
-    "_comment": "改写采样参数与指令文件；若未配置 rewrite_nodes，则自动使用这里的 base_url + model 作为默认单节点。",
+    "_comment": "改写采样参数、温度档位预设与指令文件；若未配置 rewrite_nodes，则自动使用这里的 base_url + display_models 作为默认单节点。",
     "base_url": "http://127.0.0.1:8080/v1",
     "api_key": "",
-    "model": "rewrite4-medium",
+    "model": "rewrite4-flash/中温",
     "instruction_file": "INSTRUCTION.txt",
-    "temperature": 0.9,
-    "top_p": 0.95,
-    "repetition_penalty": 1.05,
-    "max_tokens": 6144,
-    "timeout_s": 900
+    "instruction_files": {
+      "rewrite4-": "INSTRUCTION.txt",
+      "rewrite3-": "INSTRUCTION.rewrite3.txt"
+    },
+    "temperature": 1.0,
+    "min_p": 0.08,
+    "top_p": 1.0,
+    "top_k": -1,
+    "repetition_penalty": 1.0,
+    "max_tokens": 10240,
+    "skip_special_tokens": false,
+    "timeout_s": 900,
+    "display_models": [
+      "rewrite4-flash/中温",
+      "rewrite4-flash/低温",
+      "rewrite4-flash/高温"
+    ],
+    "presets": {
+      "rewrite4-flash/低温": {
+        "upstream_model": "rewrite4-flash",
+        "temperature": 0.88,
+        "min_p": 0.08,
+        "top_p": 1.0,
+        "top_k": -1,
+        "repetition_penalty": 1.0
+      },
+      "rewrite4-flash/中温": {
+        "upstream_model": "rewrite4-flash",
+        "temperature": 1.0,
+        "min_p": 0.08,
+        "top_p": 1.0,
+        "top_k": -1,
+        "repetition_penalty": 1.0
+      },
+      "rewrite4-flash/高温": {
+        "upstream_model": "rewrite4-flash",
+        "temperature": 1.08,
+        "min_p": 0.07,
+        "top_p": 1.0,
+        "top_k": -1,
+        "repetition_penalty": 1.0
+      },
+      "rewrite4-flash-低温": {
+        "upstream_model": "rewrite4-flash",
+        "temperature": 0.88,
+        "min_p": 0.08,
+        "top_p": 1.0,
+        "top_k": -1,
+        "repetition_penalty": 1.0
+      },
+      "rewrite4-flash-中温": {
+        "upstream_model": "rewrite4-flash",
+        "temperature": 1.0,
+        "min_p": 0.08,
+        "top_p": 1.0,
+        "top_k": -1,
+        "repetition_penalty": 1.0
+      },
+      "rewrite4-flash-高温": {
+        "upstream_model": "rewrite4-flash",
+        "temperature": 1.08,
+        "min_p": 0.07,
+        "top_p": 1.0,
+        "top_k": -1,
+        "repetition_penalty": 1.0
+      }
+    }
   },
   "rewrite_nodes": [
     {
-      "_comment": "可选多节点配置：支持多个本地/局域网改文服务与多模型；留空则自动回退上面的 rewrite.base_url + rewrite.model。",
+      "_comment": "可选多节点配置：支持多个本地/局域网改文服务与多模型；留空则自动回退上面的 rewrite.base_url + rewrite.display_models。",
       "name": "local",
       "base_url": "http://127.0.0.1:8080/v1",
       "models": [
-        "rewrite4-medium"
+        "rewrite4-flash/中温",
+        "rewrite4-flash/低温",
+        "rewrite4-flash/高温",
+        "rewrite4-flash"
       ],
       "slots": 4,
       "enabled": true
@@ -67,9 +132,9 @@
   "pipeline": {
     "max_source_chars": 3000,
     "fallback_to_original": true,
-    "rewrite_cot_header": "〔rewrite3思维链〕",
+    "rewrite_cot_header": "〔rewrite4思维链〕",
     "queue_note_template": "〔排队中：前面还有 {n} 个请求〕",
-    "body_after_cot": true
+    "body_after_cot": false
   },
   "protection": {
     "enabled": true,

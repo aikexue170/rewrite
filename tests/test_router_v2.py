@@ -187,10 +187,13 @@ def test_three_openai_endpoints_and_settings_api(
 
     client = TestClient(main.create_app())
 
-    # /v1/models 直接透传云端模型名
+    # /v1/models 与公益站同步，暴露「云端模型 × 在线改写模型」组合名
     r_v1 = client.get("/v1/models")
     assert r_v1.status_code == 200
-    assert [m["id"] for m in r_v1.json()["data"]] == ["deepseek-v4-pro", "deepseek-flash"]
+    assert [m["id"] for m in r_v1.json()["data"]] == [
+        "deepseek-v4-pro/rewrite3-shorter-4B",
+        "deepseek-flash/rewrite3-shorter-4B",
+    ]
 
     # /rw/v1/models 与 /core/v1/models 暴露改写模型
     assert [m["id"] for m in client.get("/rw/v1/models").json()["data"]] == ["rewrite3-shorter-4B"]

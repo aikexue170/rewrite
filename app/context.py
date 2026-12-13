@@ -26,6 +26,8 @@ class RequestContext:
     rewrite_model: str | None
     source: str
     trace: dict = field(default_factory=dict)
+    custom_instruction: str | None = None
+    use_jev: bool = True
 
 
 def _config_cloud_key() -> str | None:

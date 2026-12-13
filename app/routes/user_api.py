@@ -20,12 +20,21 @@ from app.webcore import (
 
 logger = logging.getLogger(__name__)
 
+MAX_CUSTOM_INSTRUCTION_CHARS = 4000
+
 
 async def _save_web_log(ctx, text: str, content: str, reasoning: str, *,
                         error: str | None, duration_s: float) -> None:
     try:
+        req_info: dict = {"text": text}
+        custom_inst = getattr(ctx, "custom_instruction", None)
+        use_jev_flag = getattr(ctx, "use_jev", True)
+        if custom_inst is not None:
+            req_info["custom_instruction"] = custom_inst
+        if not use_jev_flag:
+            req_info["use_jev"] = False
         payload = {
-            "request": {"text": text},
+            "request": req_info,
             "pipeline": dict(getattr(ctx, "trace", {}) or {}),
             "response": {"content": content, "reasoning": reasoning},
         }
@@ -62,8 +71,29 @@ async def api_rewrite(request: Request):
     if not isinstance(save, bool):
         raise ApiError("save 必须是布尔值", 400, code="invalid_parameter")
 
+    raw_instruction = body.get("instruction")
+    custom_instruction: str | None = None
+    if raw_instruction is not None:
+        if not isinstance(raw_instruction, str):
+            raise ApiError("instruction 必须是字符串", 400, code="invalid_parameter")
+        normalized_inst = raw_instruction.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not normalized_inst:
+            raise ApiError("自定义提示词不能为空；如需恢复默认请不要传 instruction",
+                           400, code="invalid_parameter")
+        if len(normalized_inst) > MAX_CUSTOM_INSTRUCTION_CHARS:
+            raise ApiError(
+                f"自定义提示词过长：最多 {MAX_CUSTOM_INSTRUCTION_CHARS} 字",
+                400, code="instruction_too_long")
+        custom_instruction = normalized_inst
+
+    use_jev = body.get("use_jev", True)
+    if not isinstance(use_jev, bool):
+        raise ApiError("use_jev 必须是布尔值", 400, code="invalid_parameter")
+
     user = dict(LOCAL_USER)
     ctx = await build_context(user, rewrite_model=model, source=SOURCE_WEB)
+    ctx.custom_instruction = custom_instruction
+    ctx.use_jev = use_jev
 
     async def gen():
         started = time.time()
@@ -118,9 +148,14 @@ async def api_rewrite(request: Request):
         record = None
         if save and content:
             try:
+                record_meta: dict = {"model": model, "source": SOURCE_WEB, "stats": stats}
+                if custom_instruction is not None:
+                    record_meta["custom_instruction"] = True
+                if not use_jev:
+                    record_meta["use_jev"] = False
                 record = await asyncio.to_thread(
                     records.save, user["id"], "rewrite", text, content,
-                    {"model": model, "source": SOURCE_WEB, "stats": stats})
+                    record_meta)
             except Exception:
                 logger.exception("历史记录保存失败")
         await _save_web_log(ctx, text, content, "".join(reasoning_parts),

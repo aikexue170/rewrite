@@ -50,7 +50,7 @@
   <section class="paper-card" style="padding:18px 20px;margin-bottom:16px">
     <h1 style="margin:0 0 6px;font-size:22px">请求日志</h1>
     <p class="hint" style="margin:0">
-      每次云端生成 / 改写的完整入参、中间态（云端原始输出、思维链、正文定位、JEV 标记、切分）与回复都留在这里，供排查 bug 与数据飞轮分析。
+      每次云端生成 / 改写的完整入参、中间态（云端原始输出、思维链、正文定位、JEV 标记、切分）与回复都留在这里，供本地排查问题与查看改写效果。
       {% if not logging_enabled %}<strong style="color:#a43a30">（日志当前被关闭：config logging.enabled=false）</strong>{% endif %}
     </p>
   </section>
@@ -59,10 +59,6 @@
     <div class="admin-status-head">
       <h2>运行状态</h2>
       <span class="admin-status-updated" id="adminStatusUpdated">加载中…</span>
-      <div class="admin-status-actions">
-        <button class="btn btn-ghost btn-sm" type="button" id="adminMaintenanceBtn">进入维护模式</button>
-        <button class="btn btn-primary btn-sm" type="button" id="adminRestartBtn">优雅重启</button>
-      </div>
     </div>
     <div class="admin-status-grid" id="adminStatusGrid"></div>
     <p class="hint-line" id="adminStatusNote"></p>

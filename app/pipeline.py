@@ -33,7 +33,7 @@ import logging
 import time
 from typing import Awaitable, Callable
 
-from . import (cloud, config, jev, locate, models, nodes, notices, presets,
+from . import (cloud, config, jev, locate, models, nodes, presets,
                queue, rewrite, splitter)
 from .protection import Part, Plan, plan_reply
 from .rewrite import load_instruction
@@ -329,10 +329,20 @@ async def _pick_other_node(rewrite_model: str,
     return max(candidates, key=nodes.node_free)
 
 
+def _format_custom_instruction(raw: str) -> str:
+    """规范化用户自定义提示词：末尾补齐空行，确保与正文之间有清晰分隔。"""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+    return text + "\n\n"
+
+
 async def _rewrite_with_nodes(rewrite_model: str, marked_text: str, emit: Emit,
-                              on_content: Callable[[str], Awaitable[None]]) -> str:
+                              on_content: Callable[[str], Awaitable[None]],
+                              instruction_override: str | None = None) -> str:
     """选节点流式改写；失败换一个节点重试一次，再失败抛 ``_Degraded("node_fail")``。"""
-    prompt = load_instruction(rewrite_model) + marked_text
+    if instruction_override is not None:
+        prompt = _format_custom_instruction(instruction_override) + marked_text
+    else:
+        prompt = load_instruction(rewrite_model) + marked_text
     reasoning_cb = _on_reasoning(emit)
 
     node = await nodes.pick_node(rewrite_model)
@@ -369,7 +379,8 @@ async def _rewrite_with_nodes(rewrite_model: str, marked_text: str, emit: Emit,
 async def _rewrite_with_queue(marked_text: str, rewrite_model: str | None,
                               emit: Emit,
                               on_content: Callable[[str], Awaitable[None]],
-                              stats: dict) -> str:
+                              stats: dict,
+                              instruction_override: str | None = None) -> str:
     """一个正文 chunk 的改写：解析模型 → 排队 → 选节点/重试 → 流式改写。"""
     model = rewrite_model
     if not model:
@@ -389,7 +400,9 @@ async def _rewrite_with_queue(marked_text: str, rewrite_model: str | None,
         stats["queued_seconds"] += waited
         if not granted:
             raise _Degraded("queue_timeout", _QUEUE_TIMEOUT_NOTE)
-        return await _rewrite_with_nodes(model, marked_text, emit, on_content)
+        return await _rewrite_with_nodes(
+            model, marked_text, emit, on_content,
+            instruction_override=instruction_override)
     finally:
         q.release(ticket)
 
@@ -506,12 +519,10 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
                            "\n\n〔本次未改写：没找到可改写的正文，原样输出原文〕\n")
         await emit("stage", "rewrite:skip")
         if offline:
-            # 模型全离线：提示插在正文最前面（ST 与网页看到的第一段内容）
             stats["notice"] = "offline"
-            await emit("content", notices.OFFLINE_HINT)
         await emit("content", body)
         stats.update(skipped=True, reason=plan.reason,
-                     chars_out=len(body) + (len(notices.OFFLINE_HINT) if offline else 0),
+                     chars_out=len(body),
                      seconds=round(time.time() - started, 2))
         _trace(ctx, "stats", dict(stats))
         return stats
@@ -549,17 +560,26 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
             elif header:
                 await emit("reasoning", "\n\n")
 
+            custom_instruction = getattr(ctx, "custom_instruction", None)
+            use_jev = bool(getattr(ctx, "use_jev", True))
+            if custom_instruction is not None:
+                _trace(ctx, "custom_instruction", True)
+            if not use_jev:
+                _trace(ctx, "use_jev", False)
             chunks = splitter.split_body_chunks(core, max_chars)
             chunk_offsets = _chunk_offsets(core, chunks)
             await add_content(lead)
             for chunk_index, chunk in enumerate(chunks):
                 if chunk_index > 0:
                     await add_content("\n\n")
-                await emit("stage", "jev:start")
-                try:
-                    marked, n_units, mean = await _mark_text(chunk)
-                finally:
-                    await emit("stage", "jev:done")
+                if use_jev:
+                    await emit("stage", "jev:start")
+                    try:
+                        marked, n_units, mean = await _mark_text(chunk)
+                    finally:
+                        await emit("stage", "jev:done")
+                else:
+                    marked, n_units, mean = chunk, 0, None
                 _trace_append(ctx, "marked", marked)
                 if on_marked is not None:
                     await on_marked(marked)
@@ -581,7 +601,8 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
                 await emit("stage", "rewrite:start")
                 try:
                     rewritten = await _rewrite_with_queue(
-                        marked, rewrite_model, emit, on_content, stats)
+                        marked, rewrite_model, emit, on_content, stats,
+                        instruction_override=custom_instruction)
                 finally:
                     await emit("stage", "rewrite:done")
                 if defer_body:
@@ -601,8 +622,6 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
             if isinstance(exc, _Degraded):
                 stats["degraded"] = exc.reason
                 if exc.reason == "offline" and fallback:
-                    # 模型全离线：提示插进正文最前，技术说明留在思维链
-                    banner = notices.OFFLINE_HINT
                     stats["notice"] = "offline"
                 if exc.note and fallback:     # 不透传原文时别再说「本次透传原文」
                     await emit("reasoning", exc.note)
@@ -795,7 +814,9 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
 
 async def rewrite_text(ctx, text: str, emit: Emit,
                        on_marked: MarkedHook | None = None,
-                       fallback: bool | None = None) -> dict:
+                       fallback: bool | None = None,
+                       instruction: str | None = None,
+                       use_jev: bool | None = None) -> dict:
     """直接改一段文本（网页在线体验用，不经过云端模型）。
 
     网页场景 ctx.rewrite_model 可能为 None：取第一个在线改写模型；一个都没有时
@@ -804,6 +825,11 @@ async def rewrite_text(ctx, text: str, emit: Emit,
     body = (text or "").strip()
     if not body:
         raise ValueError("贴一段要改的文本")
+
+    if instruction is not None:
+        ctx.custom_instruction = instruction
+    if use_jev is not None:
+        ctx.use_jev = bool(use_jev)
 
     rewrite_model = ctx.rewrite_model
     if not rewrite_model:

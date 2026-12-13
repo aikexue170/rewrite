@@ -30,10 +30,10 @@ THINK_END = "</think>"
 THINK_START = "<think>"
 
 _DEFAULT_TIMEOUT_S = 900.0
-_DEFAULT_MAX_TOKENS = 6144
-_DEFAULT_TEMPERATURE = 0.9
-_DEFAULT_TOP_P = 0.95
-_DEFAULT_REPETITION_PENALTY = 1.05
+_DEFAULT_MAX_TOKENS = 10240
+_DEFAULT_TEMPERATURE = 1.0
+_DEFAULT_TOP_P = 1.0
+_DEFAULT_REPETITION_PENALTY = 1.0
 _DEFAULT_INSTRUCTION_FILE = "INSTRUCTION.txt"
 
 _instruction_cache: dict[str, str] | str | None = None
@@ -137,19 +137,36 @@ def _headers(api_key: str | None) -> dict:
 
 def _payload(marked_text: str, sampling: dict | None,
              max_tokens: int | None, model: str | None = None) -> dict:
-    """拼改文请求体；未显式给的参数回退 config rewrite.*。"""
+    """拼改文请求体；优先取显式 sampling，其次取 rewrite.presets[model] 档位预设，最后回退 config rewrite.*。"""
     over = sampling or {}
+    req_model = str(model or config.get("rewrite.model") or "rewrite")
+    presets = config.get("rewrite.presets")
+    preset = presets.get(req_model, {}) if isinstance(presets, dict) else {}
+    if not isinstance(preset, dict):
+        preset = {}
+
     temperature = over.get("temperature")
+    if temperature is None and preset.get("temperature") is not None:
+        temperature = float(preset["temperature"])
     if temperature is None:
         temperature = _config_float("rewrite.temperature", _DEFAULT_TEMPERATURE)
+
     top_p = over.get("top_p")
+    if top_p is None and preset.get("top_p") is not None:
+        top_p = float(preset["top_p"])
     if top_p is None:
         top_p = _config_float("rewrite.top_p", _DEFAULT_TOP_P)
+
     repetition_penalty = over.get("repetition_penalty")
+    if repetition_penalty is None and preset.get("repetition_penalty") is not None:
+        repetition_penalty = float(preset["repetition_penalty"])
     if repetition_penalty is None:
         repetition_penalty = _config_float("rewrite.repetition_penalty",
                                            _DEFAULT_REPETITION_PENALTY)
+
     min_p = over.get("min_p")
+    if min_p is None and preset.get("min_p") is not None:
+        min_p = float(preset["min_p"])
     if min_p is None:
         raw_min_p = config.get("rewrite.min_p")
         if raw_min_p is not None:
@@ -157,7 +174,10 @@ def _payload(marked_text: str, sampling: dict | None,
                 min_p = float(raw_min_p)
             except (TypeError, ValueError):
                 min_p = None
+
     top_k = over.get("top_k")
+    if top_k is None and preset.get("top_k") is not None:
+        top_k = int(preset["top_k"])
     if top_k is None:
         raw_top_k = config.get("rewrite.top_k")
         if raw_top_k is not None:
@@ -165,13 +185,12 @@ def _payload(marked_text: str, sampling: dict | None,
                 top_k = int(raw_top_k)
             except (TypeError, ValueError):
                 top_k = None
+
     if max_tokens is None:
         max_tokens = _config_int("rewrite.max_tokens", _DEFAULT_MAX_TOKENS)
-    # 节点服务（vLLM / llama.cpp 单模型实例）按 base_url 区分模型，model 字段
-    # 仅作 OpenAI 兼容占位；站点配置里没有 rewrite.model 时用 "rewrite"。
-    model = str(model or config.get("rewrite.model") or "rewrite")
+    upstream_model = str(preset.get("upstream_model") or req_model)
     body = {
-        "model": model,
+        "model": upstream_model,
         "messages": [{"role": "user", "content": marked_text}],
         "stream": True,
         "temperature": temperature,
@@ -183,6 +202,14 @@ def _payload(marked_text: str, sampling: dict | None,
         body["min_p"] = float(min_p)
     if top_k is not None:
         body["top_k"] = int(top_k)
+
+    skip_special = over.get("skip_special_tokens")
+    if skip_special is None and preset.get("skip_special_tokens") is not None:
+        skip_special = preset["skip_special_tokens"]
+    if skip_special is None:
+        skip_special = config.get("rewrite.skip_special_tokens")
+    if isinstance(skip_special, bool):
+        body["skip_special_tokens"] = skip_special
     return body
 
 

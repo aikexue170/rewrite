@@ -22,51 +22,66 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（DeepSeek / Kimi /
                     │
                     ├──▶ 正文切分：默认正则预设适配（可选 locate2 0.8B 模型定位）
                     ├──▶ jevnovel 0.8B  逐句打分，拼成「原句【0.23】」
-                    └──▶ rewrite 改文模型  整篇改文 + 改文思维链
+                    └──▶ rewrite4-flash 改文模型  整篇改文 + 改文思维链
 
-最终回到酒馆：云端原生思维链 → 〔rewrite3思维链〕 → 改文思维链 → 改写后的正文
+最终回到酒馆：云端原生思维链 → 〔rewrite4思维链〕 → 改文思维链 → 改写后的正文
 ```
 
 一句话：**云端负责写，本地改文模型负责把「不像人写的」改掉，你在酒馆里只用看最终正文。**
 
-云端模型的正文不会直接流出来污染屏幕；改文模型也不是外挂提示词——它是在 2 万条人类网文上专门训练过的，会把 AIGC 的八股句式、解释癖、注水描写识别出来再重写。
-
 ---
 
-## 新版核心特性（单机全功能版）
+## 核心特性（与公益站功能同步的单机全功能版）
 
 - **三套 OpenAI 兼容免鉴权入口**：
-  - `/v1`：**酒馆托管**（云端写作 + 正文切分 + JEV 打分 + 本地改文）。模型下拉沿用云端模型名直接透传，同时也兼容多改文模型的 `cloud/rewrite` 组合名。
-  - `/core/v1`：**原文改写**（只发原文，本机自动做 JEV 打分并拼接 `INSTRUCTION.txt`）。
-  - `/rw/v1`：**裸改写模型**（Prompt 原样直发本地改文节点）。
+  - `/v1`：**酒馆托管**（云端写作 + 正文切分 + JEV 打分 + 本地改文）。`/v1/models` 暴露 `云端模型/rewrite4-flash/中温`、`低温`、`高温` 组合名，同时继续兼容直接填裸云端模型名（自动走默认中温）。
+  - `/core/v1`：**原文改写**（只发纯正文，本机自动做 JEV 打分并拼接 `INSTRUCTION.txt`，支持指定 `rewrite4-flash/低温|中温|高温`）。
+  - `/rw/v1`：**裸改写模型**（Prompt 原样直发本地改文节点，适合完全自定义提示词的高阶玩家）。
+- **三档温度预设（低温 / 中温 / 高温）**：
+  - `rewrite4-flash/低温`：`temperature=0.88, min_p=0.08`（稳重克制，紧贴原文）
+  - `rewrite4-flash/中温`：`temperature=1.00, min_p=0.08`（默认推荐，文采与稳定平衡）
+  - `rewrite4-flash/高温`：`temperature=1.08, min_p=0.07`（更放飞、改动幅度更大）
+  - 全部档位均不限 `top_p=1.0` / `top_k=-1`、关闭重复惩罚 `repetition_penalty=1.0`。
 - **默认正则切分 + 可选 locate 模型定位**：
-  - **默认不启用 locate，直接走内置正则 + `preset_specs` 预设适配**：零显存、零延迟，状态栏、HTML 面板、MVU 变量更新块、`<SUOT>` 选项、占位符原样保留。
-  - **可选 locate 模型定位**：仓库已内置 `tools/serve_locate.py` 启动脚本。如果你手头有小尺寸的 locate 模型（例如几十 MB 级别，CPU 也能轻松跑）或者 GPU 显存充裕，可以在网页「设置 / API」或 `config.json` 中开启 `locate.enabled = true`（也可以直接让你的 AI coding agent 帮你配好并开启），且支持服务不可用时自动回退正则切分。
-- **双思维链同屏 & 并发队列**：云端原生 CoT 与改文 CoT 同屏展示；内置 FIFO 排队队列与多节点/多模型故障切换。
+  - 默认走内置正则 + `preset_specs` 预设适配：零显存、零延迟，状态栏、HTML 面板、MVU 变量更新块、`<SUOT>` 选项原样保留。
+  - 可选开启 `tools/serve_locate.py`（支持 CPU 运行，且不可用时自动回退正则）。
 - **零构建内置网页工作台**：
-  - `/` **改写台**：直接粘贴文本改写，自带 SQLite 历史记录（查看 / 重命名 / 删除）。
-  - `/keys` **设置 / API**：可视化配置与测试云端 API（写入 `config.local.json` 热生效）、一键切换「默认正则 / Locate 模型」、一键复制三套接入地址与 `INSTRUCTION.txt`。
-  - `/admin/logs` **运行状态 & 请求日志**：实时查看节点/JEV/切分模式状态、完整请求追踪日志、维护模式与优雅重启。
-- **失败不会聊天爆炸**：改文模型挂了自动透传云端原文（多段降级不丢后续段落）；JEV 挂了全标 `【NA】` 继续改；云端挂了直接报错。
-- **Windows / Linux 均开箱即用**：自带 `.sh` 与 `.bat` 一键启动脚本（改文模型、JEV、可选 locate、路由器本体）。
+  - `/` **改写台**：粘贴文本直接改写、切换三档温度、**智能防抢滚轮**（输出中往上翻阅不会被拉回底部 + 悬浮「回到底部 ↓」）、**「高级」设置弹窗**（在线自定义系统提示词、开关 JEV 逐句打分、一键复原默认），自带 SQLite 历史记录。
+  - `/keys` **设置 / API**：可视化配置与测试云端 API（写入 `config.local.json` 热生效）、切换正则/Locate、一键复制三套接入地址。
+  - `/admin/logs` **运行状态 & 请求日志**：实时查看节点 / JEV / 切分状态与完整请求追踪日志。
+- **失败不炸车**：改文模型未启动时自动透传云端原文（CoT 注明原因，不再插入多余横幅）；JEV 未启动时全标 `【NA】` 继续改。
 
 ---
 
 ## 需要准备的模型（Hugging Face）
 
-改文模型（推荐最新 **rewrite4-medium**）：
+改文模型（推荐最新 **rewrite4-flash**，基于 `Qwen4-35B-A3B`）：
 
 | 模型 | 链接 | 说明 |
 |---|---|---|
-| rewrite4-medium (IQ4_XS) | [beileng/rewrite4-medium-iq4xs](https://huggingface.co/beileng/rewrite4-medium-iq4xs) | `rewrite4-medium-IQ4_XS.gguf`（约 13.4G），llama.cpp，16G 显存刚好塞得下（其他精度见 [beileng 主页](https://huggingface.co/beileng)） |
+| rewrite4-flash (Q4_K_M GGUF) | [beileng/rewrite4-flash-early-q4km](https://huggingface.co/beileng/rewrite4-flash-early-q4km) | `rewrite4-flash-v18-Q4_K_M.gguf`（31.21 GiB），`llama.cpp` 通用首选。开启 PLE 卸载后 **12G 显存 + 32G 内存即可流畅运行** |
+| rewrite4-flash (NVFP4) | [beileng/rewrite4-flash-early-nvfp4](https://huggingface.co/beileng/rewrite4-flash-early-nvfp4) | 43.66 GiB，需 NVIDIA Blackwell（RTX 50 系 / PRO 5000+）+ Linux/WSL2 `vLLM >= 0.35` |
 
 打分模型：
 
 | 模型 | 链接 | 说明 |
 |---|---|---|
-| jevnovel 3 0.8B FP8 | [jev-novel-3-0.8b-fp8](https://huggingface.co/aikexue170/jev-novel-3-0.8b-fp8) | 逐句判「烂完了」概率，2G 显存就够 |
+| jevnovel 3 0.8B FP8 | [jev-novel-3-0.8b-fp8](https://huggingface.co/aikexue170/jev-novel-3-0.8b-fp8) | 逐句判「烂完了」概率，约 2G 显存（显存紧张也可放 CPU：`DEVICE=cpu`） |
 
-> **显存建议**：`rewrite4-medium-IQ4_XS.gguf` 约 13.4G，配 jev 0.8B（约 2G），**16G 显存刚好塞得下**（再高显存可按需选 Q4_K_M / Q8_0 / FP8 / BF16，见 [beileng 主页](https://huggingface.co/beileng)）。
+### Qwen4-35B-A3B 显存卸载与正常速度参考
+
+`rewrite4-flash` 基于 Qwen4-35B-A3B（256 选 8 MoE + 20.5B PLE 逐层查表），**不需要把全部 31G 塞进显存**：
+- **10.73 GiB 的 `per_layer_token_embd`（PLE）** 是纯查表，无矩阵乘法，通过 `-ot "per_layer_token_embd=CPU" --load-mode mmap --lazy-mode on` 卸载到内存几乎零损耗。
+- **2.30 GiB 稠密骨架 + 原生 MTP 头（`blk.40.nextn`）必须 100% 留在显存**，因此**永远保持 `-ngl 99`**，显存不够时只通过 `-ncmoe` 卸载路由专家！
+
+| 你的硬件 | 推荐工具 & 关键参数 | 单并发正常预期速度（开 MTP=2） |
+|---|---|---|
+| **RTX 5090 (32G)** | `llama.cpp` 默认脚本（`NCMOE=0`）或 WSL2 `vLLM` + `--cpu-offload-gb 22 --cpu-offload-params ple` | **220 ~ 320+ tok/s** |
+| **RTX 4090 / 3090 (24G)** | `llama.cpp` 默认脚本（`NCMOE=0`，PLE 进内存、全部 MoE 进显存） | **160 ~ 240 tok/s** |
+| **RTX 5080 / 5070 Ti / 9070 XT (16G)** | `llama.cpp`，传 `NCMOE=20`（自动附带 `--moe-cache-mib 1536`） | **75 ~ 125 tok/s** |
+| **RTX 5070 / 4070 (12G) + 32G DDR5** | `llama.cpp`，传 `NCMOE=32`（JEV 建议放 CPU） | **55 ~ 95 tok/s** |
+
+> **排雷**：如果 RTX 5070/4090 等消费级显卡只跑出 **10~20 tok/s**，或开启 MTP 反而变慢，**绝不是正常现象**！99% 是因为：① `llama.cpp`/`vLLM` 版本太旧（必须升级到 2026-12 最新版）；② 错误地调低了 `-ngl` 把 MTP 头踢到了 CPU；③ 上下文 `-c` 开太大溢出到了 Windows 共享显存。
 
 ---
 
@@ -81,18 +96,23 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-> Windows：双击 `setup_windows.bat`，它会建好 venv 并装依赖。
+> Windows：双击 `setup_windows.bat`，自动建 venv 并装依赖。
 
 ### 2. 起本地模型服务
 
-**改文模型**（llama.cpp 或 vLLM 二选一）：
+**改文模型**（需最新版 `llama.cpp` 或 `vLLM >= 0.35`）：
 
 ```bash
-# llama.cpp（AMD/CPU/Windows 都能用；支持 ALIAS / CTX / NGL / EXTRA_ARGS）
-GGUF=/path/to/rewrite4-medium-IQ4_XS.gguf PORT=8080 tools/start_rewrite_llama.sh
+# llama.cpp（Windows/Linux/AMD 通用，脚本已默认开启 PLE 卸载 + MTP=2）
+# 24G+ 显存：
+GGUF=/path/to/rewrite4-flash-v18-Q4_K_M.gguf PORT=8080 tools/start_rewrite_llama.sh
+# 16G 显存：
+GGUF=/path/to/rewrite4-flash-v18-Q4_K_M.gguf NCMOE=20 PORT=8080 tools/start_rewrite_llama.sh
+# 12G 显存 + 32G 内存：
+GGUF=/path/to/rewrite4-flash-v18-Q4_K_M.gguf NCMOE=32 PORT=8080 tools/start_rewrite_llama.sh
 
-# 或 vLLM（NVIDIA，>=0.28，适合高显存跑 FP8/BF16）
-MODEL_DIR=/path/to/rewrite4-medium-fp8 PORT=8080 tools/start_rewrite_vllm.sh
+# 或 vLLM（Linux/WSL2 + NVIDIA Blackwell）
+MODEL_DIR=/path/to/rewrite4-flash-early-nvfp4 PORT=8080 tools/start_rewrite_vllm.sh
 ```
 
 **jevnovel 打分**（需要单独的 torch 环境）：
@@ -100,17 +120,8 @@ MODEL_DIR=/path/to/rewrite4-medium-fp8 PORT=8080 tools/start_rewrite_vllm.sh
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cu124   # 按显卡选源
 pip install -r tools/requirements-jev.txt
-JEV_MODEL_DIR=/path/to/jev-0.8B-1007-fp8 PORT=8885 tools/start_jev.sh
+JEV_MODEL_DIR=/path/to/jev-novel-3-0.8b-fp8 PORT=8885 tools/start_jev.sh
 ```
-
-**（可选）locate 正文定位**（默认不启用，直接走正则/预设切分即可；如果你有小尺寸 locate 模型或 GPU 显存够，可以自己起或直接让 AI agent 帮你开启）：
-
-```bash
-# 默认 DEVICE=cpu（适合小尺寸 locate 模型或显存紧张时）；GPU 显存充裕可传 DEVICE=cuda:0
-LOCATE_MODEL_DIR=/path/to/locate-model PORT=8894 tools/start_locate.sh
-```
-
-> **默认策略**：路由器默认 `locate.enabled = false`（只跑改文模型 + JEV，正文切分走正则 + `preset_specs`）。如需开启 locate，启动上述服务后在网页 `/keys` 或 `config.json` 里把 `locate.enabled` 设为 `true` 即可。
 
 Windows 对应脚本：`tools/start_rewrite_llama.bat`、`tools/start_jev.bat`、`tools/start_locate.bat`。
 
@@ -123,9 +134,8 @@ cp config.example.json config.json
 ```
 
 启动后：
-
 - 改写台 → **http://127.0.0.1:8011/**
-- 设置 / API（配置云端、切换正则/locate 模式）→ **http://127.0.0.1:8011/keys**
+- 设置 / API → **http://127.0.0.1:8011/keys**
 - 运行状态与请求日志 → **http://127.0.0.1:8011/admin/logs**
 - 酒馆接入 → **http://127.0.0.1:8011/v1**
 
@@ -137,9 +147,7 @@ cp config.example.json config.json
 | Source | **Custom (OpenAI-compatible)** |
 | Custom Endpoint | `http://127.0.0.1:8011/v1` |
 | API Key | 随便填（单机版不校验） |
-| 模型 | 下拉直接选云端模型（`deepseek-v4-pro` / `deepseek-flash`…） |
-
-手机/别的电脑连：`http://<你这台电脑的局域网IP>:8011/v1`，记得放行防火墙 8011 端口。
+| 模型 | 下拉选 `云端模型/rewrite4-flash/中温`（或 `低温` / `高温`；也兼容直接填裸云端名） |
 
 ---
 
@@ -147,30 +155,6 @@ cp config.example.json config.json
 
 | 文件 | 内容 |
 |---|---|
-| [TECHNICAL.md](TECHNICAL.md) | 部署细节、配置项说明、结构保护原理、常见问题、实测数据 |
-| [SKILL.md](SKILL.md) | 给 AI coding agent 看的部署说明书 |
+| [TECHNICAL.md](TECHNICAL.md) | 部署细节、配置项说明、结构保护原理、常见问题 |
+| [SKILL.md](SKILL.md) | 给 AI coding agent 看的全自动部署与性能排雷说明书 |
 | [AGENTS.md](AGENTS.md) | AGENTS 规范入口，指向 SKILL.md |
-
----
-
-## 常见问题
-
-**要多少显存？**
-推荐的 `rewrite4-medium`（IQ4_XS 精度约 13.4G）加上 jev 0.8B（约 2G），**16G 显存刚好塞得下**（默认走正则 + 预设适配，不额外占显存）；显存更高可以换 Q4_K_M / Q8_0 / FP8，显存更紧可以把 jev 放到 CPU（`DEVICE=cpu`）。
-
-**正则切分和 locate 模型怎么选？**
-默认 `locate.enabled = false`（不启用 locate），使用内置正则 + `preset_specs` 预设适配，零额外显存占用且覆盖常见酒馆状态栏/变量块/选项；如果你有小尺寸 locate 模型（比如几十 MB 级别）或者 GPU 显存充裕，可以让 AI agent 帮你启动 `tools/start_locate.sh/.bat` 并在 `/keys` 或 `config.json` 里开启 `locate.enabled = true`（同时默认开启 `fallback_to_regex = true`，服务离线会自动回退正则）。
-
-**老版本的 `config.json` 还能用吗？**
-兼容。如果没写 `rewrite_nodes`，路由器会自动读取旧版 `rewrite.base_url` + `rewrite.model`；顶层 `host` / `port` 也继续兼容。
-
----
-
-## 致谢
-
-- 转发骨架 / SSE 思路参考了 [薯饼迭代器](https://github.com/aikexue170)（SillyTavern 分段创作转发）
-- 分句规则来自 revnovel_next 的 `jevd/sentences.py`
-- 改文模型、jevnovel 与 locate2 由本项目配套训练、发布在 [Hugging Face](https://huggingface.co/aikexue170)
-- 基座：Qwen3.5（权重遵循 Qwen 许可）
-
-代码可自用、可二改，转载/分发请保留出处；模型权重请遵循各自基座的许可证。

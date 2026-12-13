@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from contextlib import closing
 
-from app import db, jev, locate, maintenance, nodes, queue, runtime
+from app import db, jev, locate, nodes, queue, runtime
 
 
 def _human_bytes(value: int) -> str:
@@ -82,7 +82,6 @@ async def snapshot() -> dict:
     return {
         "ok": True,
         "uptime_s": runtime.uptime_s(),
-        "draining": maintenance.snapshot(),
         "queue": queue_stats,
         "nodes": _node_rows(online),
         "rewrite_models": rewrite_models,

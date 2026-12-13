@@ -3,14 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import signal
-import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app import logs, maintenance, queue, status
+from app import logs, status
 from app.webcore import ApiError, NO_STORE, VERSION, _fmt_ts, _render
 
 logger = logging.getLogger(__name__)
@@ -117,76 +114,7 @@ async def api_admin_purge(request: Request):
     return JSONResponse({"ok": True, **result}, headers=NO_STORE)
 
 
-_RESTART_DEFAULT_WAIT_S = 120.0
-_RESTART_MAX_WAIT_S = 600.0
-_RESTART_GRACE_S = 5.0
-
-
 async def api_admin_status():
     data = await status.snapshot()
     data["version"] = VERSION
     return JSONResponse(data, headers=NO_STORE)
-
-
-async def _optional_json(request: Request) -> dict:
-    try:
-        body = await request.json()
-    except Exception:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
-async def api_admin_maintenance(request: Request):
-    body = await _optional_json(request)
-    enabled = body.get("enabled")
-    if not isinstance(enabled, bool):
-        raise ApiError("enabled 必须是布尔值", 400, code="invalid_parameter")
-    snap = maintenance.enter("manual") if enabled else maintenance.exit()
-    logger.warning("维护模式：%s", "进入" if enabled else "退出")
-    return JSONResponse({"ok": True, "maintenance": snap}, headers=NO_STORE)
-
-
-async def _wait_queue_idle(timeout_s: float) -> bool:
-    deadline = time.monotonic() + max(0.0, timeout_s)
-    while True:
-        stats = queue.get_queue().stats()
-        if not stats.get("active") and not stats.get("waiting"):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        await asyncio.sleep(1.0)
-
-
-def _schedule_shutdown(delay_s: float) -> None:
-    async def _run() -> None:
-        await asyncio.sleep(max(0.5, float(delay_s)))
-        logger.warning("维护重启：向自身发送 SIGTERM（pid=%s）", os.getpid())
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    asyncio.create_task(_run())
-
-
-async def api_admin_restart(request: Request):
-    body = await _optional_json(request)
-    raw_wait = body.get("drain_timeout_s", _RESTART_DEFAULT_WAIT_S)
-    try:
-        wait_s = float(raw_wait)
-    except (TypeError, ValueError):
-        raise ApiError("drain_timeout_s 必须是数字", 400,
-                       code="invalid_parameter")
-    wait_s = max(0.0, min(_RESTART_MAX_WAIT_S, wait_s))
-
-    if maintenance.snapshot().get("reason") == "restart":
-        raise ApiError("已经在重启流程里", 409, code="already_draining")
-    maintenance.enter("restart")
-    started = time.monotonic()
-    if not await _wait_queue_idle(wait_s):
-        maintenance.exit()
-        raise ApiError(f"队列在 {int(wait_s)}s 内没有清空，已取消重启",
-                       409, code="drain_timeout")
-    waited = round(time.monotonic() - started, 1)
-    _schedule_shutdown(_RESTART_GRACE_S)
-    return JSONResponse(
-        {"ok": True, "draining": maintenance.snapshot(),
-         "waited_s": waited, "restart_in_s": _RESTART_GRACE_S},
-        status_code=202, headers=NO_STORE)
