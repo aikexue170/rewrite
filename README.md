@@ -12,7 +12,7 @@
 
 <br>
 
-<img src="web/preview-v2.png" alt="自带网页改写台界面" width="820">
+<img src="web/preview-v3.png" alt="自带网页改写台界面" width="820">
 
 </div>
 
