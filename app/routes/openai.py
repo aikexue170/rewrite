@@ -14,9 +14,11 @@ from typing import Awaitable, Callable
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from app import (config, logs, models, nodes, pipeline, queue, rewrite, sse)
+from app import (config, embed, logs, models, nodes, pipeline, queue, rerank,
+                 rewrite, sse)
 from app.context import (LOCAL_USER, SOURCE_CORE_API, SOURCE_RAW_API,
                          SOURCE_ST_API, build_context)
+from app.routes.retrieval import v1_embeddings, v1_rerank  # noqa: F401 - 兼容导出
 from app.webcore import (
     ApiError, NO_STORE, SSE_HEADERS, _cloud_settings,
     _collect_completion, _completion_payload, _forward_params, _json_body,
@@ -35,22 +37,31 @@ class _RawQueueBusy(RuntimeError):
 
 
 async def v1_models():
-    """ST 托管 API 模型列表：与公益站同步，暴露「云端模型 × 在线改写模型（含温度档位）」组合；
-    若本地改写节点离线，则温和回退列出云端模型名。
+    """ST 托管 API 模型列表：暴露「云端模型 × 在线改写模型（含温度档位）」组合
+    + 在线的独立嵌入 / 重排模型；若本地改写节点离线，则温和回退列出云端模型名。
     """
     cloud_secret, cloud_base_url, cloud_model_list = _cloud_settings()
     combo_list = await models.combos(cloud_secret, cloud_base_url,
                                      cloud_model_list)
+    notice = ""
     if combo_list:
         data = [{"id": m, "object": "model", "created": 0, "owned_by": "revnovel"}
                 for m in combo_list]
-        return JSONResponse({"object": "list", "data": data}, headers=NO_STORE)
-    cloud_list = await models.cloud_models(cloud_secret, cloud_base_url,
-                                           cloud_model_list)
-    data = [{"id": m, "object": "model", "created": 0, "owned_by": "cloud"}
-            for m in cloud_list]
+    else:
+        cloud_list = await models.cloud_models(cloud_secret, cloud_base_url,
+                                               cloud_model_list)
+        data = [{"id": m, "object": "model", "created": 0, "owned_by": "cloud"}
+                for m in cloud_list]
+        notice = "本地改写模型未连接，当前仅列出云端模型"
+
+    for standalone_id in (await embed.online_model(), await rerank.online_model()):
+        if standalone_id and all(item["id"] != standalone_id for item in data):
+            data.append({"id": standalone_id, "object": "model", "created": 0,
+                         "owned_by": "revnovel"})
+
     payload: dict = {"object": "list", "data": data}
-    payload["notice"] = "本地改写模型未连接，当前仅列出云端模型"
+    if notice:
+        payload["notice"] = notice
     return JSONResponse(payload, headers=NO_STORE)
 
 
@@ -60,6 +71,14 @@ async def v1_chat_completions(request: Request):
     requested_model = body.get("model")
     if requested_model is not None and not isinstance(requested_model, str):
         raise ApiError("model 必须是字符串", 400, code="invalid_model")
+    if isinstance(requested_model, str):
+        stripped = requested_model.strip()
+        if embed.is_enabled() and stripped in embed.accepted_models():
+            raise ApiError(f"{stripped} 是向量嵌入模型，请调用 /v1/embeddings 接口",
+                           400, code="invalid_model")
+        if rerank.is_enabled() and stripped in rerank.accepted_models():
+            raise ApiError(f"{stripped} 是重排模型，请调用 /v1/rerank 接口",
+                           400, code="invalid_model")
 
     known_rewrites = await models.rewrite_models()
     cloud_model, rewrite_model = models.resolve_st_model(requested_model,
@@ -85,6 +104,9 @@ async def v1_chat_completions(request: Request):
                               cloud_base_url=cloud_base_url,
                               cloud_key=cloud_secret,
                               source=SOURCE_ST_API)
+    incoming_session = (request.headers.get("x-opencode-session") or "").strip()
+    if incoming_session:
+        ctx.cloud_session_id = incoming_session
     model_label = str(requested_model or cloud_model)
     request_log = {"user": dict(LOCAL_USER),
                    "source": SOURCE_ST_API,

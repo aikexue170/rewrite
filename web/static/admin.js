@@ -44,6 +44,8 @@
     const queue = data.queue || {};
     const jev = data.jev || {};
     const locate = data.locate || {};
+    const embed = data.embed || {};
+    const rerank = data.rerank || {};
     const database = data.database || {};
     const nodes = data.nodes || [];
     const models = data.rewrite_models || [];
@@ -54,7 +56,7 @@
     const locateTone = locate.enabled ? (locate.ok ? "ok" : "bad") : "ok";
 
     if (grid) {
-      grid.innerHTML = [
+      const cards = [
         card("运行时长", fmtUptime(data.uptime_s)),
         card("改写槽位", (queue.active || 0) + " / " + (queue.concurrency || "-"),
              queue.active ? "busy" : "ok"),
@@ -62,11 +64,22 @@
         card("在线模型", models.join("、") || "无", models.length ? "ok" : "bad"),
         card("JEV 打分", jev.ok ? "正常" : "异常", jev.ok ? "ok" : "bad"),
         card("正文切分", locateLabel, locateTone),
+      ];
+      if (embed.enabled) {
+        cards.push(card("向量嵌入", embed.ok ? (embed.model || "正常") : "异常",
+                        embed.ok ? "ok" : "bad"));
+      }
+      if (rerank.enabled) {
+        cards.push(card("语义重排", rerank.ok ? (rerank.model || "正常") : "异常",
+                        rerank.ok ? "ok" : "bad"));
+      }
+      cards.push(
         card("请求日志", (database.request_logs == null ? "-" : database.request_logs) + " 条"),
         card("数据库", database.size_human || "-"),
         card("近 1 小时错误", database.errors_last_hour == null ? "-" : database.errors_last_hour,
              database.errors_last_hour ? "bad" : "ok"),
-      ].join("");
+      );
+      grid.innerHTML = cards.join("");
     }
 
     const nodeText = nodes.length
@@ -77,7 +90,9 @@
     if (note) {
       note.textContent = "节点：" + nodeText
         + (jev.detail ? " · JEV：" + jev.detail : "")
-        + (locate.detail ? " · 定位：" + locate.detail : "");
+        + (locate.detail ? " · 定位：" + locate.detail : "")
+        + (embed.enabled && embed.detail ? " · 嵌入：" + embed.detail : "")
+        + (rerank.enabled && rerank.detail ? " · 重排：" + rerank.detail : "");
     }
     if (updated) updated.textContent = "更新于 " + new Date().toLocaleTimeString();
   }

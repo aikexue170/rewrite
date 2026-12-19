@@ -1,19 +1,16 @@
-"""云端模型客户端（多租户版）：一次请求一份 key / base_url / model。
+"""云端模型客户端：一次请求一份 key / base_url / model。
 
-从薯饼路由器 `app/cloud.py` 移植。差别只在于**不再读全局 CFG**：
-- key / 端点 / 模型名全部由调用方（流水线，经 `RequestContext`）显式传入；
-- 超时 / 采样等默认值仍可从站点配置 `config.get()` 取（点路径）。
-- 思维链回调可以为 `None`（内部退化成 no-op），不再出现「默认 None 被当函数调」的崩溃。
-
-按用户要的体验：云端模型的思维链实时转发给前端（ST 的灰色思考框），
-正文一律**不转发**，只在后台攒起来，等整个响应结束后交给改文流水线。
+支持流式改文前置生成、纯云端直通（`/cloud/v1`，完整透传 response_format / thinking /
+tools / 流式与非流式）以及 OpenCode Go 端点规整与会话头注入。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 from typing import Awaitable, Callable
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -57,31 +54,119 @@ def _config_float(key: str, default: float) -> float:
         return default
 
 
-def _headers(api_key: str | None) -> dict:
+OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+_OPENCODE_DEFAULT_UA = "revnovel/1.0"
+_OPENCODE_GO_PATH_PREFIXES = ("/inference/go", "/zen/go")
+
+
+def is_opencode_go(base_url: str | None) -> bool:
+    """判断是否为 OpenCode Go 端点（opencode.ai 的 /inference/go 或 /zen/go）。"""
+    text = (base_url or "").strip()
+    if not text:
+        return False
+    parsed = urlsplit(text)
+    host = (parsed.hostname or "").lower()
+    if host != "opencode.ai" and not host.endswith(".opencode.ai"):
+        return False
+    path = (parsed.path or "").rstrip("/")
+    return any(
+        path == prefix or path.startswith(prefix + "/")
+        for prefix in _OPENCODE_GO_PATH_PREFIXES
+    )
+
+
+def normalize_base_url(base_url: str | None) -> str:
+    """规范化云端 Base URL；OpenCode Go 各入口统一规整到 OpenAI 兼容端点。"""
+    text = (base_url or "").strip().rstrip("/")
+    if not text:
+        return ""
+    if not is_opencode_go(text):
+        return text
+    parsed = urlsplit(text)
+    return urlunsplit((parsed.scheme or "https", parsed.netloc,
+                       "/inference/go/openai/v1", "", ""))
+
+
+def _opencode_user_agent() -> str:
+    value = config.get("cloud.opencode_user_agent", _OPENCODE_DEFAULT_UA)
+    text = str(value).strip() if value is not None else ""
+    return text or _OPENCODE_DEFAULT_UA
+
+
+def _message_text_prefix(content: object, limit: int = 512) -> str:
+    """抽取单条 message 的文本前缀（兼容 str 与多模态 list），用于稳定会话哈希。"""
+    if isinstance(content, str):
+        return content[:limit]
+    if isinstance(content, list):
+        parts: list[str] = []
+        total = 0
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                piece = part["text"]
+                parts.append(piece[: max(0, limit - total)])
+                total += len(piece)
+                if total >= limit:
+                    break
+        return "".join(parts)
+    return ""
+
+
+def opencode_session_id(*, explicit_session: str | None = None,
+                        user_id: str | None = None,
+                        messages: list[dict] | None = None) -> str:
+    """生成稳定的 OpenCode Go 会话 ID（ses_...）。"""
+    if isinstance(explicit_session, str) and explicit_session.strip():
+        return explicit_session.strip()
+    first_system = ""
+    first_user = ""
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "system" and not first_system:
+            first_system = _message_text_prefix(msg.get("content"))
+        elif role == "user" and not first_user:
+            first_user = _message_text_prefix(msg.get("content"))
+        if first_system and first_user:
+            break
+    seed = f"{user_id or 'anon'} {first_system} {first_user}"
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+    return f"ses_{digest}"
+
+
+def is_chat_model_item(item: object) -> bool:
+    """判断 /models 条目是否为对话模型（过滤 OCG 的 decision / embedding 等）。"""
+    if not isinstance(item, dict):
+        return True
+    model_type = item.get("type")
+    if isinstance(model_type, str) and model_type.strip():
+        return model_type.strip().lower() == "chat"
+    return True
+
+
+def _headers(api_key: str | None, *, base_url: str | None = None,
+             session_id: str | None = None) -> dict:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if is_opencode_go(base_url):
+        headers["User-Agent"] = _opencode_user_agent()
+        if session_id:
+            headers["x-opencode-session"] = session_id
+    elif session_id:
+        headers["x-opencode-session"] = session_id
     return headers
 
 
 def _normalize_base_url(base_url: str | None) -> str:
-    text = (base_url or "").strip().rstrip("/")
+    text = normalize_base_url(base_url)
     if not text:
         raise CloudError("云端地址未配置")
     return text
 
 
 def _backfill_reasoning_content(messages: list[dict]) -> list[dict]:
-    """给「带 tool_calls 的 assistant 消息」补一个空 reasoning_content。
-
-    DeepSeek 思考模式的硬要求：历史里只要出现过工具调用轮，带 tool_calls 的
-    assistant 消息就必须**存在** ``reasoning_content`` 字段（空字符串即可），
-    否则整条请求 400「The reasoning_content in the thinking mode must be
-    passed back」。ST 回放历史时只带 content / tool_calls，正好踩这条。
-
-    只补这几条消息：普通 assistant 消息保持不带该字段（对别的服务方更安全）；
-    不修改调用方传进来的对象（请求日志里留下的仍是客户端原文）。
-    """
+    """给「带 tool_calls 的 assistant 消息」补一个空 reasoning_content。"""
     if not config.get("cloud.backfill_reasoning_content", True):
         return messages
     patched: list[dict] = []
@@ -100,10 +185,11 @@ def _backfill_reasoning_content(messages: list[dict]) -> list[dict]:
 async def list_models(base_url: str, api_key: str | None = None,
                       timeout: float = _DEFAULT_LIST_TIMEOUT_S) -> list[dict]:
     """透传云端模型的 /models 列表（不要自己维护一份）。"""
-    url = _normalize_base_url(base_url) + "/models"
+    normalized = _normalize_base_url(base_url)
+    url = normalized + "/models"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5)) as client:
-            resp = await client.get(url, headers=_headers(api_key))
+            resp = await client.get(url, headers=_headers(api_key, base_url=normalized))
     except httpx.HTTPError as exc:
         raise CloudError(f"拉云端模型列表失败：{exc}") from exc
     if resp.status_code >= 400:
@@ -116,6 +202,8 @@ async def list_models(base_url: str, api_key: str | None = None,
     models: list[dict] = []
     for item in raw or []:
         if isinstance(item, dict) and item.get("id"):
+            if not is_chat_model_item(item):
+                continue
             models.append({"id": str(item["id"]), "object": "model",
                            "owned_by": str(item.get("owned_by") or "cloud")})
         elif isinstance(item, str):
@@ -133,24 +221,21 @@ async def stream_cloud(
     model: str | None,
     forwarded_params: dict | None = None,
     on_reasoning: ReasoningCallback | None = None,
+    session_id: str | None = None,
+    user_id: str | None = None,
 ) -> tuple[str, bool]:
-    """流式调云端模型。
-
-    Args:
-        messages: OpenAI 兼容 messages。
-        api_key: 本请求用户的云端 key（可为空 → 不带 Authorization）。
-        base_url: 云端 OpenAI 兼容端点，如 ``https://api.deepseek.com/v1``。
-        model: 云端模型名。
-        forwarded_params: 透传给上游的采样参数（值为 None 的键丢弃）。
-        on_reasoning: 原生思维链增量回调，可为 None。
-
-    Returns:
-        ``(完整正文, 是否出现过原生思维链)``
-    """
-    url = _normalize_base_url(base_url) + "/chat/completions"
+    """流式调云端模型，返回 ``(完整正文, 是否出现过原生思维链)``。"""
+    normalized = _normalize_base_url(base_url)
+    url = normalized + "/chat/completions"
     if not model:
         raise CloudError("未指定云端模型")
     callback = _callback(on_reasoning)
+    effective_session = (
+        opencode_session_id(explicit_session=session_id,
+                            user_id=user_id, messages=messages)
+        if is_opencode_go(normalized)
+        else (session_id.strip() if isinstance(session_id, str) and session_id.strip() else None)
+    )
 
     payload: dict = {"model": model,
                      "messages": _backfill_reasoning_content(messages),
@@ -166,8 +251,11 @@ async def stream_cloud(
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         try:
-            async with client.stream("POST", url, json=payload,
-                                     headers=_headers(api_key)) as resp:
+            async with client.stream(
+                "POST", url, json=payload,
+                headers=_headers(api_key, base_url=normalized,
+                                 session_id=effective_session),
+            ) as resp:
                 if resp.status_code >= 400:
                     raw = (await resp.aread()).decode("utf-8", "replace")
                     raise CloudError(f"云端模型返回 {resp.status_code}：{raw[:500]}")
@@ -212,16 +300,131 @@ async def stream_cloud(
     return body, had_reasoning
 
 
+def _prepare_passthrough_payload(body: dict, model: str) -> dict:
+    """整理纯云端直通请求体：保留 response_format/thinking/tools 等全部字段，仅补全 reasoning_content 并清理空串枚举。"""
+    payload: dict = {}
+    for key, value in body.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip() and key not in ("model",):
+            continue
+        payload[key] = value
+    payload["model"] = model
+    if isinstance(payload.get("messages"), list):
+        payload["messages"] = _backfill_reasoning_content(payload["messages"])
+    return payload
+
+
+def _passthrough_session(normalized: str, *, session_id: str | None,
+                         user_id: str | None, messages: object) -> str | None:
+    if is_opencode_go(normalized):
+        return opencode_session_id(
+            explicit_session=session_id,
+            user_id=user_id,
+            messages=messages if isinstance(messages, list) else None,
+        )
+    if isinstance(session_id, str) and session_id.strip():
+        return session_id.strip()
+    return None
+
+
+async def passthrough_chat(
+    body: dict,
+    *,
+    api_key: str | None,
+    base_url: str,
+    model: str,
+    session_id: str | None = None,
+    user_id: str | None = None,
+) -> tuple[int, str, bytes]:
+    """非流式纯云端直通 POST /chat/completions，原样返回 (status_code, media_type, raw_bytes)。"""
+    normalized = _normalize_base_url(base_url)
+    url = normalized + "/chat/completions"
+    payload = _prepare_passthrough_payload(body, model)
+    payload["stream"] = False
+    effective_session = _passthrough_session(
+        normalized, session_id=session_id, user_id=user_id,
+        messages=payload.get("messages"))
+    timeout = httpx.Timeout(_config_float("cloud.timeout_s", _DEFAULT_TIMEOUT_S),
+                            connect=30)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(
+                url,
+                json=payload,
+                headers=_headers(api_key, base_url=normalized,
+                                 session_id=effective_session),
+            )
+    except httpx.HTTPError as exc:
+        raise CloudError(f"云端直通请求失败：{exc}") from exc
+    media_type = (resp.headers.get("content-type") or "application/json").split(";", 1)[0].strip()
+    return int(resp.status_code), media_type or "application/json", resp.content
+
+
+async def open_passthrough_stream(
+    body: dict,
+    *,
+    api_key: str | None,
+    base_url: str,
+    model: str,
+    session_id: str | None = None,
+    user_id: str | None = None,
+):
+    """流式纯云端直通：先拿响应头，返回 ``(status_code, media_type, body_bytes_or_aiter, closer)``。"""
+    normalized = _normalize_base_url(base_url)
+    url = normalized + "/chat/completions"
+    payload = _prepare_passthrough_payload(body, model)
+    payload["stream"] = True
+    effective_session = _passthrough_session(
+        normalized, session_id=session_id, user_id=user_id,
+        messages=payload.get("messages"))
+    timeout = httpx.Timeout(_config_float("cloud.timeout_s", _DEFAULT_TIMEOUT_S),
+                            connect=30)
+    client = httpx.AsyncClient(timeout=timeout)
+    stream_cm = client.stream(
+        "POST",
+        url,
+        json=payload,
+        headers=_headers(api_key, base_url=normalized,
+                         session_id=effective_session),
+    )
+    try:
+        resp = await stream_cm.__aenter__()
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise CloudError(f"云端直通流式连接失败：{exc}") from exc
+    except Exception:
+        await client.aclose()
+        raise
+
+    media_type = (resp.headers.get("content-type") or "text/event-stream").split(";", 1)[0].strip()
+    if resp.status_code >= 400:
+        try:
+            raw = await resp.aread()
+        finally:
+            await stream_cm.__aexit__(None, None, None)
+            await client.aclose()
+        return int(resp.status_code), media_type or "application/json", raw, None
+
+    async def _close() -> None:
+        try:
+            await stream_cm.__aexit__(None, None, None)
+        finally:
+            await client.aclose()
+
+    return int(resp.status_code), media_type or "text/event-stream", resp.aiter_bytes(), _close
+
+
 async def health(base_url: str, api_key: str | None = None,
                  timeout: float = _DEFAULT_HEALTH_TIMEOUT_S) -> tuple[bool, str]:
     """探测云端地址是否可达（只打 /models，不消耗额度）；不抛异常。"""
-    text = (base_url or "").strip().rstrip("/")
+    text = normalize_base_url(base_url)
     if not text:
         return False, "云端地址未配置"
     url = text + "/models"
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get(url, headers=_headers(api_key))
+            resp = await client.get(url, headers=_headers(api_key, base_url=text))
         if resp.status_code < 400:
             return True, f"HTTP {resp.status_code}"
         if resp.status_code in (401, 403):

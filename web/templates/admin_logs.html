@@ -75,7 +75,7 @@
     <label>来源
       <select name="source">
         <option value="">全部</option>
-        {% for item in ['web', 'st_api', 'raw_api', 'core_api'] %}
+        {% for item in ['web', 'st_api', 'cloud_proxy', 'raw_api', 'core_api'] %}
         <option value="{{ item }}" {% if filters.source == item %}selected{% endif %}>{{ item }}</option>
         {% endfor %}
       </select>

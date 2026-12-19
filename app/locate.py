@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from . import config, protection
+from . import config, plugin_tags, protection
 
 logger = logging.getLogger(__name__)
 
@@ -51,17 +51,19 @@ _TAIL_BLOCKS = (
     "\n```", "\n<StatusBar", "\n<StatusBlocks", "\n<状态栏", "\n<UpdateVariable",
     "\n<htmlcontent", "\n<道友收录", "\n<插图", "\n（正文完）", "\n[/GCHAT]",
     "\n</content>", "\n</正文>",
-)
+) + plugin_tags.PLUGIN_TAIL_MARKERS
 
 # 零宽 / 格式控制字符：模型输出里偶尔混进来，会让逐字定位失败
 _INVISIBLE = set("\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00ad")
 
-# 正文里出现这些标签 = 结构没切干净
+# 正文里出现这些标签 = 结构没切干净（插件标签统一由 app/plugin_tags.py 维护）
 _TAG_RESIDUE = re.compile(
-    r"</(content|details|narrative_snapshot|tableEdit|UpdateVariable|status|summary"
+    r"</(content|details|narrative_snapshot|UpdateVariable|status|summary"
     r"|scene|choices|branches)>"
-    r"|<(tableEdit|UpdateVariable|narrative_snapshot|details|status|summary"
-    r"|choices|branches)\b|<!--")
+    r"|<(UpdateVariable|narrative_snapshot|details|status|summary"
+    r"|choices|branches)\b|<!--",
+    re.I,
+)
 _JSON_KEY = re.compile(r'"[a-z_][a-z0-9_]{2,}"\s*:')
 
 _SKIP_REASONS = {
@@ -236,12 +238,16 @@ def repair_end(text: str, end: int) -> int:
 
 
 def trim_tail(text: str, begin: int, end: int) -> int:
-    """尾巴块截断：正文尾部遇到总结围栏 / 状态块 / 插入块就切掉。"""
+    """尾巴块截断：正文尾部遇到总结围栏 / 状态块 / 插件块就切掉。"""
     cut = end
     for marker in _TAIL_BLOCKS:
         index = text.find(marker, begin, end)
         if index >= 0:
             cut = min(cut, index)
+    for match in plugin_tags.PLUGIN_BLOCK_RE.finditer(text):
+        # 尾部贴着插件标签（即使前面没换行）且后面没有正文，直接截在标签前
+        if begin < match.start() < cut and cut <= match.end():
+            cut = min(cut, match.start())
     return cut
 
 
@@ -249,7 +255,7 @@ def strict_reason(body: str) -> str:
     """正文可用性校验；返回空串表示可用，否则是原因。"""
     if len(body) < MIN_BODY_CHARS:
         return "len"
-    if _TAG_RESIDUE.search(body):
+    if _TAG_RESIDUE.search(body) or plugin_tags.PLUGIN_TAG_RESIDUE_RE.search(body):
         return "tag"
     if len(_JSON_KEY.findall(body)) >= 5:
         return "json"
@@ -292,7 +298,8 @@ def postprocess(text: str, data: dict) -> LocateResult:
         result.reason = "empty_span"
         return result
     body = text[begin:end]
-    reason = strict_reason(body)
+    reason = ("tag" if plugin_tags.inside_plugin_block(text, begin, end)
+              else strict_reason(body))
     result.begin, result.end = begin, end
     if reason:
         result.status = "filtered"

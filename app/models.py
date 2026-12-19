@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from . import config, nodes
+from . import cloud, config, nodes
 
 _CLOUD_CACHE_TTL_S = 60.0
 _CLOUD_TIMEOUT_S = 10.0
@@ -42,8 +42,8 @@ def _key_fingerprint(api_key: str | None) -> str:
 def _effective_base_url(base_url: str | None) -> str:
     text = str(base_url or "").strip()
     if text:
-        return text.rstrip("/")
-    return str(config.get("cloud.base_url") or "").strip().rstrip("/")
+        return cloud.normalize_base_url(text)
+    return cloud.normalize_base_url(str(config.get("cloud.base_url") or ""))
 
 
 def _extract_models(payload) -> list[str]:
@@ -55,6 +55,8 @@ def _extract_models(payload) -> list[str]:
         return []
     result: list[str] = []
     for item in items:
+        if isinstance(item, dict) and not cloud.is_chat_model_item(item):
+            continue
         model_id = item.get("id") if isinstance(item, dict) else item
         if isinstance(model_id, str) and model_id and model_id not in result:
             result.append(model_id)
@@ -63,12 +65,12 @@ def _extract_models(payload) -> list[str]:
 
 async def _fetch_cloud_models(base_url: str,
                               api_key: str | None) -> list[str]:
-    headers = {}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    normalized = cloud.normalize_base_url(base_url)
+    headers = cloud._headers(api_key, base_url=normalized)
+    headers.pop("Content-Type", None)
     try:
         async with httpx.AsyncClient(timeout=_CLOUD_TIMEOUT_S) as client:
-            response = await client.get(base_url.rstrip("/") + "/models",
+            response = await client.get(normalized + "/models",
                                         headers=headers)
             if not 200 <= int(response.status_code) < 300:
                 return []
@@ -106,7 +108,7 @@ async def cloud_models(api_key: str | None = None,
     return list(fetched)
 
 
-TEMP_TIER_SUFFIXES = ("/低温", "/中温", "/高温")
+TEMP_TIER_SUFFIXES = ("/低温(最推荐)", "/低温（最推荐）", "/低温", "/中温", "/高温")
 
 
 def is_tiered_rewrite_model(model_id: str) -> bool:

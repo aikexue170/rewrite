@@ -13,6 +13,7 @@ SOURCE_WEB = "web"
 SOURCE_ST_API = "st_api"
 SOURCE_RAW_API = "raw_api"
 SOURCE_CORE_API = "core_api"
+SOURCE_CLOUD_PROXY = "cloud_proxy"
 
 LOCAL_USER = {"id": "local", "name": "本地用户"}
 
@@ -26,6 +27,7 @@ class RequestContext:
     rewrite_model: str | None
     source: str
     trace: dict = field(default_factory=dict)
+    cloud_session_id: str | None = None
     custom_instruction: str | None = None
     use_jev: bool = True
 

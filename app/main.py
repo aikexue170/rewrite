@@ -12,7 +12,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app import (cloud, config, logs, records, rewrite, runtime)
@@ -21,10 +21,12 @@ from app.routes.admin import (
     api_admin_log, api_admin_log_delete, api_admin_logs,
     api_admin_purge, api_admin_status,
 )
+from app.routes.cloud_proxy import cloud_chat_completions, cloud_models
 from app.routes.openai import (
     core_chat_completions, core_models, raw_chat_completions, raw_models,
     v1_chat_completions, v1_models,
 )
+from app.routes.retrieval import v1_embeddings, v1_rerank
 from app.routes.pages import health, index_page, keys_page, tutorial_page
 from app.routes.user_api import (
     api_cloud_key_delete, api_cloud_key_get, api_cloud_key_test,
@@ -78,8 +80,27 @@ def create_app() -> FastAPI:
         return _openai_error("服务器内部错误，请稍后重试", 500,
                              type_="server_error", code="internal_error")
 
+    _API_CORS_PREFIXES = ("/v1/", "/cloud/v1/", "/rw/v1/", "/core/v1/")
+
+    def _is_cors_api_path(path: str) -> bool:
+        return any(path.startswith(prefix) for prefix in _API_CORS_PREFIXES)
+
+    def _apply_api_cors(response: Response, request: Request) -> None:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        req_headers = (request.headers.get("access-control-request-headers") or "").strip()
+        response.headers["Access-Control-Allow-Headers"] = (
+            req_headers or "Authorization, Content-Type, X-Api-Key, X-OpenCode-Session"
+        )
+        response.headers["Access-Control-Max-Age"] = "86400"
+
     @application.middleware("http")
     async def _headers_middleware(request: Request, call_next):
+        is_cors_api = _is_cors_api_path(request.url.path)
+        if is_cors_api and request.method == "OPTIONS":
+            resp = Response(status_code=204)
+            _apply_api_cors(resp, request)
+            return resp
         response = await call_next(request)
         runtime.note_request(request.url.path, response.status_code)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -87,6 +108,8 @@ def create_app() -> FastAPI:
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if not request.url.path.startswith("/static/"):
             response.headers.setdefault("Cache-Control", "no-store")
+        if is_cors_api:
+            _apply_api_cors(response, request)
         return response
 
     # ---- 网页
@@ -141,10 +164,16 @@ def create_app() -> FastAPI:
     # ---- 健康检查
     application.add_api_route("/health", health, methods=["GET"])
 
-    # ---- OpenAI 兼容三入口
+    # ---- OpenAI 兼容入口：ST 托管改写 / 检索 / 纯云端直通 / 裸改写 / 原文改写
     application.add_api_route("/v1/models", v1_models, methods=["GET"])
     application.add_api_route("/v1/chat/completions", v1_chat_completions,
                               methods=["POST"])
+    application.add_api_route("/v1/embeddings", v1_embeddings, methods=["POST"])
+    application.add_api_route("/v1/rerank", v1_rerank, methods=["POST"])
+    application.add_api_route("/v1/reranks", v1_rerank, methods=["POST"])
+    application.add_api_route("/cloud/v1/models", cloud_models, methods=["GET"])
+    application.add_api_route("/cloud/v1/chat/completions",
+                              cloud_chat_completions, methods=["POST"])
     application.add_api_route("/rw/v1/models", raw_models, methods=["GET"])
     application.add_api_route("/rw/v1/chat/completions", raw_chat_completions,
                               methods=["POST"])

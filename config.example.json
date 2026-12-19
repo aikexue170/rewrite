@@ -123,6 +123,24 @@
     "timeout_s": 30,
     "fallback_to_regex": true
   },
+  "embed": {
+    "_comment": "可选本地向量嵌入服务（tools/serve_embed.py，端口 8895，BAAI/bge-m3）。启用且在线时在 /v1/models 单独暴露，并通过 POST /v1/embeddings 供酒馆记忆/Horae/ST《数据库》交火模式调用。",
+    "enabled": false,
+    "base_url": "http://127.0.0.1:8895",
+    "model": "bge-m3",
+    "timeout_s": 180,
+    "max_inputs": 512,
+    "max_chars": 32000
+  },
+  "rerank": {
+    "_comment": "可选本地重排服务（tools/serve_rerank.py，端口 8896，Qwen/Qwen3-Reranker-4B，默认支持 32K 全文重排）。启用且在线时在 /v1/models 单独暴露，并通过 POST /v1/rerank（兼容 /v1/reranks）提供标准重排接口。",
+    "enabled": false,
+    "base_url": "http://127.0.0.1:8896",
+    "model": "qwen3-reranker-4b",
+    "timeout_s": 120,
+    "max_documents": 256,
+    "max_chars": 120000
+  },
   "queue": {
     "concurrency": 4,
     "wait_timeout_s": 60,

@@ -701,6 +701,11 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
         await reasoning_cb(text)
 
     try:
+        extra_kwargs: dict = {}
+        explicit_session = getattr(ctx, "cloud_session_id", None)
+        if explicit_session or cloud.is_opencode_go(ctx.cloud_base_url):
+            extra_kwargs["session_id"] = explicit_session
+            extra_kwargs["user_id"] = (ctx.user or {}).get("id")
         body, had_cot = await cloud.stream_cloud(
             messages,
             api_key=ctx.cloud_key,
@@ -708,6 +713,7 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
             model=ctx.cloud_model,
             forwarded_params=forwarded_params,
             on_reasoning=_capture_reasoning,
+            **extra_kwargs,
         )
     except Exception:
         await emit("stage", "cloud:error")

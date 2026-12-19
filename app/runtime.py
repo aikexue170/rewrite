@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from app import config, models, nodes, queue, rewrite
+from app import config, embed, models, nodes, queue, rerank, rewrite
 
 STARTED_AT = time.time()
 
@@ -30,6 +30,8 @@ def reset_runtime_state(*, reload_config: bool = True) -> None:
     rewrite.clear_instruction_cache()
     nodes.clear_cache()
     models.clear_cache()
+    embed.clear_cache()
+    rerank.clear_cache()
     queue.reset_queue()
     REQUESTS.clear()
     STATUSES.clear()

@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from contextlib import closing
 
-from app import db, jev, locate, nodes, queue, runtime
+from app import db, embed, jev, locate, nodes, queue, rerank, runtime
 
 
 def _human_bytes(value: int) -> str:
@@ -77,6 +77,24 @@ async def snapshot() -> dict:
     else:
         locate_ok, locate_detail = False, "未启用（默认正则切分）"
 
+    embed_enabled = embed.is_enabled()
+    if embed_enabled:
+        try:
+            embed_ok, embed_detail = await embed.health(timeout=2.0)
+        except Exception:
+            embed_ok, embed_detail = False, "探活异常"
+    else:
+        embed_ok, embed_detail = False, "未启用"
+
+    rerank_enabled = rerank.is_enabled()
+    if rerank_enabled:
+        try:
+            rerank_ok, rerank_detail = await rerank.health(timeout=2.0)
+        except Exception:
+            rerank_ok, rerank_detail = False, "探活异常"
+    else:
+        rerank_ok, rerank_detail = False, "未启用"
+
     rewrite_models = sorted({model for node in online
                              for model in (node.models or [])})
     return {
@@ -91,6 +109,18 @@ async def snapshot() -> dict:
             "ok": bool(locate_ok),
             "detail": str(locate_detail or ""),
             "mode": "locate" if locate_enabled else "regex",
+        },
+        "embed": {
+            "enabled": embed_enabled,
+            "ok": bool(embed_ok),
+            "model": embed.model_name() if embed_enabled else "",
+            "detail": str(embed_detail or ""),
+        },
+        "rerank": {
+            "enabled": rerank_enabled,
+            "ok": bool(rerank_ok),
+            "model": rerank.model_name() if rerank_enabled else "",
+            "detail": str(rerank_detail or ""),
         },
         "database": _database_stats(),
         "requests": runtime.counters(),

@@ -18,6 +18,8 @@
 import re
 from dataclasses import dataclass, field
 
+from . import plugin_tags
+
 # 只包正文的标签：标签留着，内容照改
 WRAPPER_TAGS = {
     "maintext", "content", "text", "narrative", "story", "message",
@@ -42,7 +44,7 @@ PROTECT_TAGS = {
     "char_status", "character_status", "visual_cards", "plot", "affection",
     "place", "time", "selection", "updatevariable", "initvar", "analysis",
     "jsonpatch", "displaypatch", "update", "var", "variable",
-}
+} | set(plugin_tags.PROTECTED_PLUGIN_TAGS)
 
 # 占位符：只保护标签本身
 PLACEHOLDER_TAGS = {"statusplaceholderimpl", "statusplaceholder"}
@@ -109,7 +111,8 @@ def _find_matching(matches: list[re.Match], i: int, name: str) -> int:
     depth = 1
     j = i + 1
     while j < len(matches):
-        closing, n2 = bool(matches[j].group(1)), matches[j].group(2).lower()
+        closing = bool(matches[j].group(1))
+        n2 = plugin_tags.normalize_tag_name(matches[j].group(2))
         if n2 == name:
             depth += -1 if closing else 1
             if depth == 0:
@@ -139,7 +142,8 @@ def _scan_structure(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, i
             i += 1
             continue
         m = all_matches[i]
-        closing, name = bool(m.group(1)), m.group(2).lower()
+        closing = bool(m.group(1))
+        name = plugin_tags.normalize_tag_name(m.group(2))
         selfclose = bool(m.group(4)) if len(m.groups()) >= 4 else False
 
         if closing:                                  # 孤立闭标签：保留标签
