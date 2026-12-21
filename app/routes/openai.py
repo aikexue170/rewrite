@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from typing import Awaitable, Callable
@@ -21,8 +22,9 @@ from app.context import (LOCAL_USER, SOURCE_CORE_API, SOURCE_RAW_API,
 from app.routes.retrieval import v1_embeddings, v1_rerank  # noqa: F401 - 兼容导出
 from app.webcore import (
     ApiError, NO_STORE, SSE_HEADERS, _cloud_settings,
-    _collect_completion, _completion_payload, _forward_params, _json_body,
-    _last_user_prompt, _max_chars, _openai_sse, _validated_messages,
+    _collect_completion_with_meta, _completion_payload, _forward_params,
+    _json_body, _last_user_prompt, _max_chars, _openai_sse,
+    _validated_messages,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,14 +123,16 @@ async def v1_chat_completions(request: Request):
                                   request_log=request_log),
             media_type="text/event-stream", headers=SSE_HEADERS)
 
-    content, reasoning, error = await _collect_completion(
+    forwarded.pop("stream_options", None)
+    content, reasoning, error, usage, extra = await _collect_completion_with_meta(
         sse.stream_completion(ctx, messages, forwarded,
                               model_label=model_label,
                               request_log=request_log))
     if error is not None:
         raise ApiError(error, 502, type_="upstream_error", code="upstream_error")
     return JSONResponse(
-        _completion_payload(model_label, content, reasoning),
+        _completion_payload(model_label, content, reasoning,
+                            usage=usage, extra=extra),
         headers=NO_STORE)
 
 
@@ -158,8 +162,26 @@ async def _raw_other_node(rewrite_model: str,
     return max(candidates, key=nodes.node_free)
 
 
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _want_stream_usage(body: dict) -> bool:
+    stream_options = body.get("stream_options")
+    if isinstance(stream_options, dict) and stream_options.get("include_usage") is False:
+        return False
+    return True
+
+
 async def _raw_stream_with_nodes(rewrite_model: str, prompt: str,
-                                 emit: Callable[[str, str], Awaitable[None]]) -> str:
+                                 emit: Callable[[str, str], Awaitable[None]],
+                                 *, meta_out: dict | None = None) -> str:
     node = await nodes.pick_node(rewrite_model)
     if node is None:
         raise _RawOffline("改写模型均不在线")
@@ -170,12 +192,16 @@ async def _raw_stream_with_nodes(rewrite_model: str, prompt: str,
     async def on_content(text: str) -> None:
         await emit("content", text)
 
+    extra_kw: dict = {}
+    if meta_out is not None and _accepts_kwarg(rewrite.stream_rewrite, "meta_out"):
+        extra_kw["meta_out"] = meta_out
+
     nodes.node_begin(node)
     try:
         try:
             return await rewrite.stream_rewrite(
                 prompt, base_url=node.base_url, model=rewrite_model,
-                on_reasoning=on_reasoning, on_content=on_content)
+                on_reasoning=on_reasoning, on_content=on_content, **extra_kw)
         except Exception as exc:
             logger.warning("原始 API 节点 %s 改写失败：%s", node.name, exc)
             other = await _raw_other_node(rewrite_model, {_node_key(node)})
@@ -183,11 +209,13 @@ async def _raw_stream_with_nodes(rewrite_model: str, prompt: str,
                 raise
             await emit("reasoning",
                        f"\n\n〔算力节点切换：{node.name} → {other.name}〕\n")
+            if meta_out is not None:
+                meta_out.clear()
             nodes.node_begin(other)
             try:
                 return await rewrite.stream_rewrite(
                     prompt, base_url=other.base_url, model=rewrite_model,
-                    on_reasoning=on_reasoning, on_content=on_content)
+                    on_reasoning=on_reasoning, on_content=on_content, **extra_kw)
             finally:
                 nodes.node_end(other)
     finally:
@@ -195,7 +223,8 @@ async def _raw_stream_with_nodes(rewrite_model: str, prompt: str,
 
 
 async def _raw_complete(rewrite_model: str, prompt: str,
-                        emit: Callable[[str, str], Awaitable[None]]) -> str:
+                        emit: Callable[[str, str], Awaitable[None]],
+                        *, meta_out: dict | None = None) -> str:
     q = queue.get_queue()
     try:
         ticket = q.new_ticket()
@@ -204,7 +233,8 @@ async def _raw_complete(rewrite_model: str, prompt: str,
     try:
         if not await q.wait(ticket):
             raise _RawQueueBusy("排队超时，请稍后再试")
-        return await _raw_stream_with_nodes(rewrite_model, prompt, emit)
+        return await _raw_stream_with_nodes(rewrite_model, prompt, emit,
+                                            meta_out=meta_out)
     finally:
         q.release(ticket)
 
@@ -232,11 +262,15 @@ async def raw_chat_completions(request: Request):
     request_log = {"user": dict(LOCAL_USER),
                    "source": SOURCE_RAW_API, "rewrite_model": model,
                    "prompt": prompt}
+    raw_meta: dict = {}
 
     if stream:
         return StreamingResponse(
-            _openai_sse(lambda emit: _raw_complete(model, prompt, emit), model,
-                        request_log=request_log),
+            _openai_sse(lambda emit: _raw_complete(model, prompt, emit,
+                                                   meta_out=raw_meta),
+                        model, request_log=request_log,
+                        meta_provider=lambda: raw_meta,
+                        include_usage=_want_stream_usage(body)),
             media_type="text/event-stream", headers=SSE_HEADERS)
 
     started_at = time.time()
@@ -250,7 +284,7 @@ async def raw_chat_completions(request: Request):
             content_parts.append(text)
 
     try:
-        body_text = await _raw_complete(model, prompt, emit)
+        body_text = await _raw_complete(model, prompt, emit, meta_out=raw_meta)
     except _RawOffline as exc:
         raise ApiError(str(exc), 503, type_="model_offline",
                        code="model_offline") from exc
@@ -262,18 +296,25 @@ async def raw_chat_completions(request: Request):
         raise ApiError(f"改写请求失败：{exc}", 502, type_="upstream_error",
                        code="rewrite_error") from exc
     content = "".join(content_parts) or body_text
+    raw_usage = raw_meta.get("usage") if isinstance(raw_meta.get("usage"), dict) else None
+    raw_extra = {k: v for k, v in raw_meta.items() if k != "usage" and v is not None}
     try:
+        response_log: dict = {"content": content,
+                              "reasoning": "".join(reasoning_parts)}
+        if raw_usage:
+            response_log["usage"] = dict(raw_usage)
         await asyncio.to_thread(
             logs.save, user=request_log["user"], source=SOURCE_RAW_API,
             payload={"request": {"prompt": prompt},
-                     "response": {"content": content,
-                                  "reasoning": "".join(reasoning_parts)}},
+                     "response": response_log},
             rewrite_model=model, status="ok",
             duration_s=time.time() - started_at)
     except Exception:
         logger.exception("请求日志写入失败（已忽略）")
     return JSONResponse(_completion_payload(model, content,
-                                            "".join(reasoning_parts)),
+                                            "".join(reasoning_parts),
+                                            usage=raw_usage,
+                                            extra=raw_extra or None),
                         headers=NO_STORE)
 
 
@@ -350,12 +391,18 @@ async def core_chat_completions(request: Request):
             }
 
     if stream:
-        return StreamingResponse(_openai_sse(run, model, request_log=request_log),
-                                 media_type="text/event-stream", headers=SSE_HEADERS)
+        return StreamingResponse(
+            _openai_sse(run, model, request_log=request_log,
+                        meta_provider=lambda: ctx.rewrite_meta,
+                        include_usage=_want_stream_usage(body)),
+            media_type="text/event-stream", headers=SSE_HEADERS)
 
-    content, reasoning, error = await _collect_completion(
-        _openai_sse(run, model, request_log=request_log))
+    content, reasoning, error, usage, extra = await _collect_completion_with_meta(
+        _openai_sse(run, model, request_log=request_log,
+                    meta_provider=lambda: ctx.rewrite_meta,
+                    include_usage=True))
     if error is not None:
         raise ApiError(error, 502, type_="upstream_error", code="rewrite_error")
-    return JSONResponse(_completion_payload(model, content, reasoning),
+    return JSONResponse(_completion_payload(model, content, reasoning,
+                                            usage=usage, extra=extra),
                         headers=NO_STORE)

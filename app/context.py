@@ -27,6 +27,8 @@ class RequestContext:
     rewrite_model: str | None
     source: str
     trace: dict = field(default_factory=dict)
+    cloud_meta: dict = field(default_factory=dict)
+    rewrite_meta: dict = field(default_factory=dict)
     cloud_session_id: str | None = None
     custom_instruction: str | None = None
     use_jev: bool = True

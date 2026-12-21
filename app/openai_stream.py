@@ -18,22 +18,44 @@ logger = logging.getLogger(__name__)
 
 SSE_DONE = "data: [DONE]\n\n"
 
+PASSTHROUGH_META_KEYS = (
+    "system_fingerprint",
+    "service_tier",
+    "provider",
+    "timings",
+    "x_groq",
+)
+
 
 def sse_line(obj: dict) -> str:
     """一行 SSE data。"""
     return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
 
 
+def _attach_extra(payload: dict, extra: dict | None) -> None:
+    if not isinstance(extra, dict):
+        return
+    for key, value in extra.items():
+        if key in PASSTHROUGH_META_KEYS and value is not None and key not in payload:
+            payload[key] = value
+
+
 def chunk_line(created: int, completion_id: str, model_name: str, *,
                delta: dict | None = None, finish_reason: str | None = None,
-               error: dict | None = None) -> str:
-    """一条 OpenAI 兼容 chat.completion.chunk。"""
+               error: dict | None = None, choices: list[dict] | None = None,
+               usage: dict | None = None, extra: dict | None = None) -> str:
+    """一条 OpenAI 兼容 chat.completion.chunk（支持末尾 choices=[] 的 usage chunk）。"""
     payload: dict = {"id": completion_id, "object": "chat.completion.chunk",
                      "created": created, "model": model_name}
     if error is not None:
         payload["error"] = error
-    payload["choices"] = [{"index": 0, "delta": delta or {},
-                           "finish_reason": finish_reason}]
+    payload["choices"] = (
+        list(choices) if choices is not None
+        else [{"index": 0, "delta": delta or {}, "finish_reason": finish_reason}]
+    )
+    if isinstance(usage, dict) and usage:
+        payload["usage"] = dict(usage)
+    _attach_extra(payload, extra)
     return sse_line(payload)
 
 
@@ -73,40 +95,43 @@ def _cfg_int(key: str, default: int) -> int:
 
 
 def _completion_payload(model_name: str, content: str,
-                        reasoning: str = "") -> dict:
-    """非流式 chat.completion 响应体（reasoning_content 附在 message 上）。"""
+                        reasoning: str = "", *,
+                        usage: dict | None = None,
+                        extra: dict | None = None) -> dict:
+    """非流式 chat.completion 响应体（reasoning_content 附在 message 上；原样保留上游 usage）。"""
     message: dict = {"role": "assistant", "content": content}
     if reasoning:
         message["reasoning_content"] = reasoning
-    return {
+    payload: dict = {
         "id": "chatcmpl-" + uuid.uuid4().hex[:24],
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model_name,
         "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "usage": (dict(usage) if isinstance(usage, dict) and usage
+                  else {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
     }
+    _attach_extra(payload, extra)
+    return payload
 
 def _chunk(created: int, model_name: str, completion_id: str, *,
            delta: dict | None = None, finish_reason: str | None = None,
-           error: dict | None = None) -> str:
+           error: dict | None = None, choices: list[dict] | None = None,
+           usage: dict | None = None, extra: dict | None = None) -> str:
     """OpenAI 兼容 SSE chunk（原始 API 用；格式与 app/sse.py 保持一致）。"""
-    payload: dict = {"id": completion_id, "object": "chat.completion.chunk",
-                     "created": created, "model": model_name}
-    if error is not None:
-        payload["error"] = error
-    payload["choices"] = [{"index": 0, "delta": delta or {},
-                           "finish_reason": finish_reason}]
-    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+    return chunk_line(created, completion_id, model_name,
+                      delta=delta, finish_reason=finish_reason,
+                      error=error, choices=choices, usage=usage, extra=extra)
 
-async def _collect_completion(stream) -> tuple[str, str, str | None]:
-    """收完 ``sse.stream_completion``，拼出 (正文, 思维链, 错误信息)。
-
-    非流式请求靠它把 SSE 流组装成普通 JSON；错误 chunk 里的 message 原样带回。
-    """
+async def _collect_completion_with_meta(
+    stream,
+) -> tuple[str, str, str | None, dict | None, dict]:
+    """收完 SSE 流，拼出 (正文, 思维链, 错误信息, usage, 额外元数据)。"""
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     error: str | None = None
+    usage: dict | None = None
+    extra: dict = {}
     async for piece in stream:
         if not isinstance(piece, str):
             continue
@@ -120,6 +145,12 @@ async def _collect_completion(stream) -> tuple[str, str, str | None]:
                 obj = json.loads(data)
             except ValueError:
                 continue
+            if isinstance(obj.get("usage"), dict) and obj["usage"]:
+                usage = dict(obj["usage"])
+            for key in PASSTHROUGH_META_KEYS:
+                val = obj.get(key)
+                if val is not None and val != "":
+                    extra[key] = val
             if isinstance(obj.get("error"), dict):
                 message = obj["error"].get("message")
                 if isinstance(message, str) and message:
@@ -137,12 +168,21 @@ async def _collect_completion(stream) -> tuple[str, str, str | None]:
                 text = delta.get("content")
                 if isinstance(text, str) and text:
                     content_parts.append(text)
-    return "".join(content_parts), "".join(reasoning_parts), error
+    return "".join(content_parts), "".join(reasoning_parts), error, usage, extra
+
+
+async def _collect_completion(stream) -> tuple[str, str, str | None]:
+    """兼容旧签名：返回 (正文, 思维链, 错误信息)。"""
+    content, reasoning, error, _usage, _extra = await _collect_completion_with_meta(stream)
+    return content, reasoning, error
 
 async def _openai_sse(run: Callable[[Callable[[str, str], Awaitable[None]]],
                                     Awaitable[object]],
                       model_label: str,
-                      request_log: dict | None = None):
+                      request_log: dict | None = None,
+                      *,
+                      meta_provider: Callable[[], dict | None] | None = None,
+                      include_usage: bool = True):
     """把 ``run(emit)`` 的 reasoning/content 事件转成 OpenAI 兼容 SSE 流。
 
     用于原始 API（不走 pipeline / sse.stream_completion，自己选节点直发）。
@@ -194,12 +234,21 @@ async def _openai_sse(run: Callable[[Callable[[str, str], Awaitable[None]]],
                                  delta={"content": text[offset:offset + chunk_size]})
                     if chunk_interval > 0:
                         await asyncio.sleep(chunk_interval)
+        meta = (meta_provider() or {}) if meta_provider is not None else {}
+        usage = meta.get("usage") if isinstance(meta, dict) else None
+        extra_meta = (
+            {k: v for k, v in meta.items() if k != "usage" and v is not None}
+            if isinstance(meta, dict) else {}
+        )
         if request_log is not None:
             try:
+                response_log: dict = {"content": "".join(content_parts),
+                                      "reasoning": "".join(reasoning_parts)}
+                if isinstance(usage, dict) and usage:
+                    response_log["usage"] = dict(usage)
                 payload: dict = {
                     "request": {"prompt": request_log.get("prompt") or ""},
-                    "response": {"content": "".join(content_parts),
-                                 "reasoning": "".join(reasoning_parts)},
+                    "response": response_log,
                 }
                 extra = request_log.get("extra")
                 if isinstance(extra, dict):
@@ -220,7 +269,11 @@ async def _openai_sse(run: Callable[[Callable[[str, str], Awaitable[None]]],
                          finish_reason="stop",
                          error={"message": str(failure["error"]),
                                 "type": "rewrite_router_error"})
-        yield _chunk(created, model_label, completion_id, finish_reason="stop")
+        yield _chunk(created, model_label, completion_id,
+                     finish_reason="stop", extra=extra_meta or None)
+        if include_usage and isinstance(usage, dict) and usage:
+            yield _chunk(created, model_label, completion_id,
+                         choices=[], usage=usage, extra=extra_meta or None)
         yield "data: [DONE]\n\n"
     finally:
         task.cancel()

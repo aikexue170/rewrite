@@ -12,8 +12,9 @@ from fastapi.templating import Jinja2Templates
 
 from app import config
 from app.context import LOCAL_USER
-from app.openai_stream import (_collect_completion, _completion_payload,
-                               _openai_sse)
+from app.openai_stream import (_collect_completion,
+                               _collect_completion_with_meta,
+                               _completion_payload, _openai_sse)
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,12 @@ def _forward_params(body: dict) -> dict:
     else:
         forwarded = {key: value for key, value in body.items()
                      if key not in skip and value is not None}
-    forwarded.pop("stream_options", None)
+    raw_stream_options = forwarded.get("stream_options")
+    if "stream_options" in forwarded:
+        if isinstance(raw_stream_options, dict) and raw_stream_options:
+            forwarded["stream_options"] = dict(raw_stream_options)
+        else:
+            forwarded.pop("stream_options", None)
     forwarded = {key: value for key, value in forwarded.items()
                  if not (isinstance(value, str) and not value.strip())}
     floor = max(0, _config_int("cloud.min_max_tokens", 0))

@@ -24,6 +24,19 @@ _DEFAULT_TIMEOUT_S = 600.0
 _DEFAULT_LIST_TIMEOUT_S = 8.0
 _DEFAULT_HEALTH_TIMEOUT_S = 5.0
 
+PASSTHROUGH_META_KEYS = (
+    "system_fingerprint",
+    "service_tier",
+    "provider",
+    "timings",
+    "x_groq",
+)
+
+
+def _should_retry_without_stream_options(status_code: int, raw_error: str) -> bool:
+    """个别严格上游不认自动注入的 stream_options 时，400/422 回退去掉再试一次。"""
+    return status_code in (400, 422) and "stream_options" in (raw_error or "").lower()
+
 ReasoningCallback = Callable[[str], Awaitable[None]]
 
 
@@ -223,6 +236,7 @@ async def stream_cloud(
     on_reasoning: ReasoningCallback | None = None,
     session_id: str | None = None,
     user_id: str | None = None,
+    meta_out: dict | None = None,
 ) -> tuple[str, bool]:
     """流式调云端模型，返回 ``(完整正文, 是否出现过原生思维链)``。"""
     normalized = _normalize_base_url(base_url)
@@ -243,47 +257,77 @@ async def stream_cloud(
     for key, value in (forwarded_params or {}).items():
         if value is not None:
             payload[key] = value
+    auto_injected_stream_options = False
+    if "stream_options" not in payload and config.get("cloud.include_usage", True):
+        payload["stream_options"] = {"include_usage": True}
+        auto_injected_stream_options = True
 
     timeout = httpx.Timeout(_config_float("cloud.timeout_s", _DEFAULT_TIMEOUT_S),
                             connect=30)
     body_parts: list[str] = []
     had_reasoning = False
+    captured_usage: dict | None = None
+    captured_meta: dict = {}
 
     async with httpx.AsyncClient(timeout=timeout) as client:
-        try:
-            async with client.stream(
-                "POST", url, json=payload,
-                headers=_headers(api_key, base_url=normalized,
-                                 session_id=effective_session),
-            ) as resp:
-                if resp.status_code >= 400:
-                    raw = (await resp.aread()).decode("utf-8", "replace")
-                    raise CloudError(f"云端模型返回 {resp.status_code}：{raw[:500]}")
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if not data:
-                        continue
-                    if data == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    if obj.get("error"):
-                        raise CloudError(f"云端模型报错：{str(obj['error'])[:300]}")
-                    for choice in obj.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                        if isinstance(reasoning, str) and reasoning:
-                            had_reasoning = True
-                            await callback(reasoning)
-                        content = delta.get("content")
-                        if isinstance(content, str) and content:
-                            body_parts.append(content)
-        except httpx.HTTPError as exc:
-            raise CloudError(f"云端模型请求失败：{exc}") from exc
+        for attempt in range(2):
+            try:
+                async with client.stream(
+                    "POST", url, json=payload,
+                    headers=_headers(api_key, base_url=normalized,
+                                     session_id=effective_session),
+                ) as resp:
+                    if resp.status_code >= 400:
+                        raw = (await resp.aread()).decode("utf-8", "replace")
+                        if (attempt == 0 and auto_injected_stream_options
+                                and _should_retry_without_stream_options(
+                                    resp.status_code, raw)):
+                            logger.warning(
+                                "云端上游拒绝自动注入的 stream_options（HTTP %d），去掉后重试一次",
+                                resp.status_code)
+                            payload.pop("stream_options", None)
+                            auto_injected_stream_options = False
+                            continue
+                        raise CloudError(f"云端模型返回 {resp.status_code}：{raw[:500]}")
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data:
+                            continue
+                        if data == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        if obj.get("error"):
+                            raise CloudError(f"云端模型报错：{str(obj['error'])[:300]}")
+                        usage = obj.get("usage")
+                        if isinstance(usage, dict) and usage:
+                            captured_usage = dict(usage)
+                        for meta_key in PASSTHROUGH_META_KEYS:
+                            meta_val = obj.get(meta_key)
+                            if meta_val is not None and meta_val != "":
+                                captured_meta[meta_key] = meta_val
+                        for choice in obj.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                            if isinstance(reasoning, str) and reasoning:
+                                had_reasoning = True
+                                await callback(reasoning)
+                            content = delta.get("content")
+                            if isinstance(content, str) and content:
+                                body_parts.append(content)
+                    break
+            except httpx.HTTPError as exc:
+                raise CloudError(f"云端模型请求失败：{exc}") from exc
+
+    if meta_out is not None:
+        if captured_usage is not None:
+            meta_out["usage"] = captured_usage
+        for meta_key, meta_val in captured_meta.items():
+            meta_out[meta_key] = meta_val
 
     body = "".join(body_parts)
 

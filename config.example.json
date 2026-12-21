@@ -18,6 +18,7 @@
     "forward_params": null,
     "drop_tool_params": true,
     "backfill_reasoning_content": true,
+    "include_usage": true,
     "timeout_s": 600,
     "min_max_tokens": 2048
   },

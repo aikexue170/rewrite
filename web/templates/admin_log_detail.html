@@ -95,6 +95,11 @@
       <div class="block" style="margin-top:8px">{{ pipeline_payload.cloud_reasoning }}</div>
     </details>
     {% endif %}
+    {% if pipeline_payload.cloud_usage %}
+    <details><summary>云端 usage（token / 缓存统计）</summary>
+      <pre class="block mono">{{ pipeline_payload.cloud_usage | tojson(indent=2) }}</pre>
+    </details>
+    {% endif %}
     {% if pipeline_payload.stats %}
     <details><summary>改文 stats</summary>
       <pre class="block mono">{{ pipeline_payload.stats | tojson(indent=2) }}</pre>

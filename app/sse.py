@@ -29,6 +29,16 @@ _DEFAULT_CHUNK_SIZE = 16
 _DEFAULT_CHUNK_INTERVAL_S = 0.0
 
 
+def _should_emit_usage(forwarded_params: dict | None) -> bool:
+    """客户端显式传 stream_options.include_usage=false 时不发 SSE usage chunk；其余情况透传。"""
+    if not isinstance(forwarded_params, dict):
+        return True
+    stream_options = forwarded_params.get("stream_options")
+    if isinstance(stream_options, dict) and stream_options.get("include_usage") is False:
+        return False
+    return True
+
+
 def sse_error(message: str, model: str = "") -> str:
     """单发错误 SSE 串（error chunk + finish + [DONE]）。
 
@@ -131,8 +141,19 @@ async def stream_completion(ctx, messages: list[dict],
                              error={"message": str(errors["error"]),
                                     "type": "rewrite_router_error"},
                              finish_reason="stop")
+        cloud_meta = getattr(ctx, "cloud_meta", None)
+        usage = (cloud_meta.get("usage")
+                 if isinstance(cloud_meta, dict) else None)
+        extra_meta = (
+            {k: v for k, v in cloud_meta.items() if k != "usage" and v is not None}
+            if isinstance(cloud_meta, dict) else {}
+        )
         yield chunk_line(created, completion_id, display_model,
-                             finish_reason="stop")
+                         finish_reason="stop", extra=extra_meta or None)
+        if (isinstance(usage, dict) and usage
+                and _should_emit_usage(forwarded_params)):
+            yield chunk_line(created, completion_id, display_model,
+                             choices=[], usage=usage, extra=extra_meta or None)
         yield SSE_DONE
     finally:
         task.cancel()
@@ -145,10 +166,14 @@ async def _save_request_log(*, user, source, ctx, cloud_model, rewrite_model,
     try:
         trace = dict(getattr(ctx, "trace", {}) or {})
         locate_trace = trace.get("locate") or {}
+        cloud_meta = getattr(ctx, "cloud_meta", None)
+        response_log: dict = {"content": content, "reasoning": reasoning}
+        if isinstance(cloud_meta, dict) and isinstance(cloud_meta.get("usage"), dict) and cloud_meta["usage"]:
+            response_log["usage"] = dict(cloud_meta["usage"])
         payload = {
             "request": {"messages": messages, "params": params or {}},
             "pipeline": trace,
-            "response": {"content": content, "reasoning": reasoning},
+            "response": response_log,
         }
         await asyncio.to_thread(
             logs.save, user=user, source=source, payload=payload,

@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from typing import Awaitable, Callable
@@ -223,6 +224,49 @@ def _trace_append(ctx, key, value) -> None:
         pass
 
 
+def _accepts_kwarg(fn, name: str) -> bool:
+    """兼容旧签名单测桩：仅当目标函数声明了该关键字参数或 **kwargs 时才传入。"""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _merge_usage(acc: dict, incoming: dict) -> dict:
+    """合并多分段改写产生的 usage 计数（单段时原样保留全部字段）。"""
+    if not acc:
+        return dict(incoming)
+    merged = dict(acc)
+    for key, val in incoming.items():
+        prev = merged.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and isinstance(prev, int) and not isinstance(prev, bool):
+            merged[key] = prev + val
+        elif isinstance(val, float) and isinstance(prev, (int, float)) and not isinstance(prev, bool):
+            merged[key] = prev + val
+        elif isinstance(val, dict) and isinstance(prev, dict):
+            merged[key] = _merge_usage(prev, val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def _merge_meta(target: dict | None, chunk_meta: dict) -> None:
+    if target is None or not chunk_meta:
+        return
+    if isinstance(chunk_meta.get("usage"), dict) and chunk_meta["usage"]:
+        existing = target.get("usage")
+        target["usage"] = _merge_usage(
+            existing if isinstance(existing, dict) else {},
+            chunk_meta["usage"],
+        )
+    for key, val in chunk_meta.items():
+        if key != "usage" and val is not None:
+            target[key] = val
+
+
 def _node_key(node: nodes.NodeInfo) -> str:
     """节点在活动计数里的键（与 nodes 模块保持一致）。"""
     return node.name or node.base_url
@@ -337,7 +381,8 @@ def _format_custom_instruction(raw: str) -> str:
 
 async def _rewrite_with_nodes(rewrite_model: str, marked_text: str, emit: Emit,
                               on_content: Callable[[str], Awaitable[None]],
-                              instruction_override: str | None = None) -> str:
+                              instruction_override: str | None = None,
+                              *, meta_out: dict | None = None) -> str:
     """选节点流式改写；失败换一个节点重试一次，再失败抛 ``_Degraded("node_fail")``。"""
     if instruction_override is not None:
         prompt = _format_custom_instruction(instruction_override) + marked_text
@@ -349,12 +394,22 @@ async def _rewrite_with_nodes(rewrite_model: str, marked_text: str, emit: Emit,
     if node is None:
         raise _Degraded("offline", _OFFLINE_NOTE)
 
+    def _call_kwargs() -> tuple[dict, dict]:
+        chunk_meta: dict = {}
+        kw: dict = {}
+        if meta_out is not None and _accepts_kwarg(rewrite.stream_rewrite, "meta_out"):
+            kw["meta_out"] = chunk_meta
+        return kw, chunk_meta
+
     nodes.node_begin(node)
     try:
         try:
-            return await rewrite.stream_rewrite(
+            extra_kw, chunk_meta = _call_kwargs()
+            result = await rewrite.stream_rewrite(
                 prompt, base_url=node.base_url, model=rewrite_model,
-                on_reasoning=reasoning_cb, on_content=on_content)
+                on_reasoning=reasoning_cb, on_content=on_content, **extra_kw)
+            _merge_meta(meta_out, chunk_meta)
+            return result
         except Exception as exc:  # noqa: BLE001 - 节点失败要换节点重试
             logger.warning("节点 %s 改写失败：%s", node.name, exc)
             other = await _pick_other_node(rewrite_model, {_node_key(node)})
@@ -364,9 +419,12 @@ async def _rewrite_with_nodes(rewrite_model: str, marked_text: str, emit: Emit,
                        f"\n\n〔算力节点切换：{node.name} → {other.name}〕\n")
             nodes.node_begin(other)
             try:
-                return await rewrite.stream_rewrite(
+                extra_kw, chunk_meta = _call_kwargs()
+                result = await rewrite.stream_rewrite(
                     prompt, base_url=other.base_url, model=rewrite_model,
-                    on_reasoning=reasoning_cb, on_content=on_content)
+                    on_reasoning=reasoning_cb, on_content=on_content, **extra_kw)
+                _merge_meta(meta_out, chunk_meta)
+                return result
             except Exception as exc2:  # noqa: BLE001 - 换节点也失败 → 降级
                 logger.warning("节点 %s 改写失败：%s", other.name, exc2)
                 raise _Degraded("node_fail", _NODE_FAIL_NOTE) from exc2
@@ -380,7 +438,8 @@ async def _rewrite_with_queue(marked_text: str, rewrite_model: str | None,
                               emit: Emit,
                               on_content: Callable[[str], Awaitable[None]],
                               stats: dict,
-                              instruction_override: str | None = None) -> str:
+                              instruction_override: str | None = None,
+                              *, meta_out: dict | None = None) -> str:
     """一个正文 chunk 的改写：解析模型 → 排队 → 选节点/重试 → 流式改写。"""
     model = rewrite_model
     if not model:
@@ -402,7 +461,8 @@ async def _rewrite_with_queue(marked_text: str, rewrite_model: str | None,
             raise _Degraded("queue_timeout", _QUEUE_TIMEOUT_NOTE)
         return await _rewrite_with_nodes(
             model, marked_text, emit, on_content,
-            instruction_override=instruction_override)
+            instruction_override=instruction_override,
+            meta_out=meta_out)
     finally:
         q.release(ticket)
 
@@ -602,7 +662,8 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
                 try:
                     rewritten = await _rewrite_with_queue(
                         marked, rewrite_model, emit, on_content, stats,
-                        instruction_override=custom_instruction)
+                        instruction_override=custom_instruction,
+                        meta_out=getattr(ctx, "rewrite_meta", None))
                 finally:
                     await emit("stage", "rewrite:done")
                 if defer_body:
@@ -706,6 +767,9 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
         if explicit_session or cloud.is_opencode_go(ctx.cloud_base_url):
             extra_kwargs["session_id"] = explicit_session
             extra_kwargs["user_id"] = (ctx.user or {}).get("id")
+        cloud_meta = getattr(ctx, "cloud_meta", None)
+        if isinstance(cloud_meta, dict) and _accepts_kwarg(cloud.stream_cloud, "meta_out"):
+            extra_kwargs["meta_out"] = cloud_meta
         body, had_cot = await cloud.stream_cloud(
             messages,
             api_key=ctx.cloud_key,
@@ -723,6 +787,13 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
     _trace(ctx, "cloud_model", ctx.cloud_model)
     _trace(ctx, "cloud_body", body)
     _trace(ctx, "cloud_reasoning", "".join(reasoning_buf))
+    cloud_meta = getattr(ctx, "cloud_meta", None)
+    if isinstance(cloud_meta, dict):
+        if isinstance(cloud_meta.get("usage"), dict) and cloud_meta["usage"]:
+            _trace(ctx, "cloud_usage", dict(cloud_meta["usage"]))
+        other_meta = {k: v for k, v in cloud_meta.items() if k != "usage" and v is not None}
+        if other_meta:
+            _trace(ctx, "cloud_meta", other_meta)
 
     body = body.strip()
     protection_on = _as_bool(_config_value("protection.enabled", True), True)

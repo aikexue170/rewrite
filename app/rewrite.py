@@ -210,7 +210,18 @@ def _payload(marked_text: str, sampling: dict | None,
         skip_special = config.get("rewrite.skip_special_tokens")
     if isinstance(skip_special, bool):
         body["skip_special_tokens"] = skip_special
+    if config.get("rewrite.include_usage", True):
+        body["stream_options"] = {"include_usage": True}
     return body
+
+
+_PASSTHROUGH_META_KEYS = (
+    "system_fingerprint",
+    "service_tier",
+    "provider",
+    "timings",
+    "x_groq",
+)
 
 
 async def stream_rewrite(
@@ -224,6 +235,7 @@ async def stream_rewrite(
     max_tokens: int | None = None,
     timeout_s: float | None = None,
     model: str | None = None,
+    meta_out: dict | None = None,
 ) -> str:
     """流式改文。
 
@@ -258,82 +270,108 @@ async def stream_rewrite(
     reasoning_started = False   # 已经处理过开头的 <think>（或确认没有它）
     reasoning_emitted: list[str] = []   # 已流出的思维链（</think> 兜底时去重用）
 
+    captured_usage: dict | None = None
+    captured_meta: dict = {}
+
     async with httpx.AsyncClient(timeout=timeout) as client:
-        try:
-            async with client.stream("POST", url, json=payload,
-                                     headers=_headers(api_key)) as resp:
-                if resp.status_code >= 400:
-                    raw = (await resp.aread()).decode("utf-8", "replace")
-                    raise RewriteError(f"改文模型返回 {resp.status_code}：{raw[:500]}")
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if not data:
-                        continue
-                    if data == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    if obj.get("error"):
-                        raise RewriteError(f"改文模型报错：{str(obj['error'])[:300]}")
-                    for choice in obj.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                        if isinstance(reasoning, str) and reasoning:
-                            had_reasoning = True
-                            await reasoning_cb(reasoning)
-                        content = delta.get("content")
-                        if not isinstance(content, str) or not content:
+        for attempt in range(2):
+            try:
+                async with client.stream("POST", url, json=payload,
+                                         headers=_headers(api_key)) as resp:
+                    if resp.status_code >= 400:
+                        raw = (await resp.aread()).decode("utf-8", "replace")
+                        if (attempt == 0 and "stream_options" in payload
+                                and resp.status_code in (400, 422)
+                                and "stream_options" in raw.lower()):
+                            logger.warning(
+                                "改写节点拒绝 stream_options（HTTP %d），去掉后重试一次",
+                                resp.status_code)
+                            payload.pop("stream_options", None)
                             continue
-                        if had_reasoning:
-                            # 服务端已经拆好思维链了，content 就是正文，直接流出去
-                            body_parts.append(content)
-                            await content_cb(content)
+                        raise RewriteError(f"改文模型返回 {resp.status_code}：{raw[:500]}")
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
                             continue
-                        if split_done:
-                            body_parts.append(content)
-                            await content_cb(content)
+                        data = line[5:].strip()
+                        if not data:
                             continue
-                        pending += content
-                        idx = pending.find(THINK_END)
-                        if idx >= 0:
-                            cot = pending[:idx]
-                            if THINK_START in cot:
-                                cot = cot.split(THINK_START)[-1]
-                            cot = cot.strip("\n")
-                            body = pending[idx + len(THINK_END):]
-                            split_done = True
-                            pending = ""
-                            if cot:
-                                reasoning_emitted.append(cot)
-                                await reasoning_cb(cot)
-                            if body:
-                                body = body.lstrip("\n")
-                                if body:
-                                    body_parts.append(body)
-                                    await content_cb(body)
+                        if data == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(data)
+                        except json.JSONDecodeError:
                             continue
-                        # 还没出现 </think>：思维链是流式的，边收边吐（真流式）；
-                        # 只留 len(THINK_END)-1 个字符的尾巴，避免半截 </think> 被判成正文。
-                        if not reasoning_started:
-                            if len(pending) <= len(THINK_START) and \
-                                    THINK_START.startswith(pending):
-                                # 还在凑开头的 <think> 前缀，先别发
+                        if obj.get("error"):
+                            raise RewriteError(f"改文模型报错：{str(obj['error'])[:300]}")
+                        usage = obj.get("usage")
+                        if isinstance(usage, dict) and usage:
+                            captured_usage = dict(usage)
+                        for meta_key in _PASSTHROUGH_META_KEYS:
+                            meta_val = obj.get(meta_key)
+                            if meta_val is not None and meta_val != "":
+                                captured_meta[meta_key] = meta_val
+                        for choice in obj.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                            if isinstance(reasoning, str) and reasoning:
+                                had_reasoning = True
+                                await reasoning_cb(reasoning)
+                            content = delta.get("content")
+                            if not isinstance(content, str) or not content:
                                 continue
-                            if pending.startswith(THINK_START):
-                                pending = pending[len(THINK_START):]
-                            reasoning_started = True
-                        emit_len = len(pending) - (len(THINK_END) - 1)
-                        if emit_len > 0:
-                            piece = pending[:emit_len]
-                            pending = pending[emit_len:]
-                            reasoning_emitted.append(piece)
-                            await reasoning_cb(piece)
-        except httpx.HTTPError as exc:
-            raise RewriteError(f"改文模型请求失败：{exc}") from exc
+                            if had_reasoning:
+                                # 服务端已经拆好思维链了，content 就是正文，直接流出去
+                                body_parts.append(content)
+                                await content_cb(content)
+                                continue
+                            if split_done:
+                                body_parts.append(content)
+                                await content_cb(content)
+                                continue
+                            pending += content
+                            idx = pending.find(THINK_END)
+                            if idx >= 0:
+                                cot = pending[:idx]
+                                if THINK_START in cot:
+                                    cot = cot.split(THINK_START)[-1]
+                                cot = cot.strip("\n")
+                                body = pending[idx + len(THINK_END):]
+                                split_done = True
+                                pending = ""
+                                if cot:
+                                    reasoning_emitted.append(cot)
+                                    await reasoning_cb(cot)
+                                if body:
+                                    body = body.lstrip("\n")
+                                    if body:
+                                        body_parts.append(body)
+                                        await content_cb(body)
+                                continue
+                            # 还没出现 </think>：思维链是流式的，边收边吐（真流式）；
+                            # 只留 len(THINK_END)-1 个字符的尾巴，避免半截 </think> 被判成正文。
+                            if not reasoning_started:
+                                if len(pending) <= len(THINK_START) and \
+                                        THINK_START.startswith(pending):
+                                    # 还在凑开头的 <think> 前缀，先别发
+                                    continue
+                                if pending.startswith(THINK_START):
+                                    pending = pending[len(THINK_START):]
+                                reasoning_started = True
+                            emit_len = len(pending) - (len(THINK_END) - 1)
+                            if emit_len > 0:
+                                piece = pending[:emit_len]
+                                pending = pending[emit_len:]
+                                reasoning_emitted.append(piece)
+                                await reasoning_cb(piece)
+                    break
+            except httpx.HTTPError as exc:
+                raise RewriteError(f"改文模型请求失败：{exc}") from exc
+
+    if meta_out is not None:
+        if captured_usage is not None:
+            meta_out["usage"] = captured_usage
+        for meta_key, meta_val in captured_meta.items():
+            meta_out[meta_key] = meta_val
 
     # 模型没吐 </think>（异常情况）：整段输出当正文兜底。
     # 已经作为思维链流出去的前缀不重复发正文，只把剩余尾巴补进 content。
