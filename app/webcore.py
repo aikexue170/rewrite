@@ -141,10 +141,10 @@ def _validated_messages(body: dict) -> list[dict]:
 
 
 def _forward_params(body: dict) -> dict:
-    """ST 请求参数透传。"""
+    """ST 请求参数透传（默认透传 tools/tool_choice 以兼容抗截断工具调用预设）。"""
     allowed = config.get("cloud.forward_params")
     skip = {"messages", "model", "stream"}
-    if config.get("cloud.drop_tool_params", True):
+    if config.get("cloud.drop_tool_params", False):
         skip |= {"tools", "tool_choice", "parallel_tool_calls"}
     if isinstance(allowed, list):
         forwarded = {key: body[key] for key in allowed
@@ -160,6 +160,11 @@ def _forward_params(body: dict) -> dict:
             forwarded.pop("stream_options", None)
     forwarded = {key: value for key, value in forwarded.items()
                  if not (isinstance(value, str) and not value.strip())}
+    if "tools" in forwarded and (not isinstance(forwarded["tools"], list) or not forwarded["tools"]):
+        forwarded.pop("tools", None)
+    if "tools" not in forwarded:
+        forwarded.pop("tool_choice", None)
+        forwarded.pop("parallel_tool_calls", None)
     floor = max(0, _config_int("cloud.min_max_tokens", 0))
     max_tokens = forwarded.get("max_tokens")
     if floor and isinstance(max_tokens, int) and not isinstance(max_tokens, bool):

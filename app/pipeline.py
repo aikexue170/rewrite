@@ -35,7 +35,7 @@ import time
 from typing import Awaitable, Callable
 
 from . import (cloud, config, jev, locate, models, nodes, presets,
-               queue, rewrite, splitter)
+               queue, rewrite, splitter, tool_calls)
 from .protection import Part, Plan, plan_reply
 from .rewrite import load_instruction
 
@@ -770,6 +770,9 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
         cloud_meta = getattr(ctx, "cloud_meta", None)
         if isinstance(cloud_meta, dict) and _accepts_kwarg(cloud.stream_cloud, "meta_out"):
             extra_kwargs["meta_out"] = cloud_meta
+        tool_capture = tool_calls.ToolCallCapture()
+        if _accepts_kwarg(cloud.stream_cloud, "tool_capture_out"):
+            extra_kwargs["tool_capture_out"] = tool_capture
         body, had_cot = await cloud.stream_cloud(
             messages,
             api_key=ctx.cloud_key,
@@ -787,6 +790,10 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
     _trace(ctx, "cloud_model", ctx.cloud_model)
     _trace(ctx, "cloud_body", body)
     _trace(ctx, "cloud_reasoning", "".join(reasoning_buf))
+    if tool_capture.calls:
+        _trace(ctx, "cloud_tool_calls", tool_capture.trace_summary())
+    if tool_capture.used_tool_name:
+        _trace(ctx, "body_from_tool_call", tool_capture.used_tool_name)
     cloud_meta = getattr(ctx, "cloud_meta", None)
     if isinstance(cloud_meta, dict):
         if isinstance(cloud_meta.get("usage"), dict) and cloud_meta["usage"]:
@@ -830,7 +837,7 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
                 _trace(ctx, "body_from_reasoning", True)
                 logger.info("云端正文为空，已从思维链里定位出正文 %d 字符", len(body))
             else:
-                raise RuntimeError("云端模型没有返回正文")
+                raise RuntimeError(tool_calls.format_empty_body_error(tool_capture.calls))
     else:
         _trace(ctx, "locate_mode", "regex")
         pcfg = _presets_cfg()
@@ -852,7 +859,7 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
         if not body:
             body = _body_from_reasoning("".join(reasoning_buf), spec)
             if not body:
-                raise RuntimeError("云端模型没有返回正文")
+                raise RuntimeError(tool_calls.format_empty_body_error(tool_capture.calls))
             had_cot = True
             _trace(ctx, "body_from_reasoning", True)
             logger.info("云端正文为空，已从思维链里抽出正文 %d 字符", len(body))

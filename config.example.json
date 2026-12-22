@@ -16,7 +16,7 @@
       "deepseek-flash"
     ],
     "forward_params": null,
-    "drop_tool_params": true,
+    "drop_tool_params": false,
     "backfill_reasoning_content": true,
     "include_usage": true,
     "timeout_s": 600,

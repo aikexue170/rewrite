@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from . import config
+from . import config, tool_calls as tc_mod
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +237,7 @@ async def stream_cloud(
     session_id: str | None = None,
     user_id: str | None = None,
     meta_out: dict | None = None,
+    tool_capture_out: tc_mod.ToolCallCapture | None = None,
 ) -> tuple[str, bool]:
     """流式调云端模型，返回 ``(完整正文, 是否出现过原生思维链)``。"""
     normalized = _normalize_base_url(base_url)
@@ -265,6 +266,7 @@ async def stream_cloud(
     timeout = httpx.Timeout(_config_float("cloud.timeout_s", _DEFAULT_TIMEOUT_S),
                             connect=30)
     body_parts: list[str] = []
+    tool_acc = tc_mod.ToolCallAccumulator()
     had_reasoning = False
     captured_usage: dict | None = None
     captured_meta: dict = {}
@@ -311,7 +313,10 @@ async def stream_cloud(
                             if meta_val is not None and meta_val != "":
                                 captured_meta[meta_key] = meta_val
                         for choice in obj.get("choices") or []:
-                            delta = choice.get("delta") or {}
+                            delta = choice.get("delta")
+                            if not isinstance(delta, dict) or not delta:
+                                msg = choice.get("message")
+                                delta = msg if isinstance(msg, dict) else {}
                             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                             if isinstance(reasoning, str) and reasoning:
                                 had_reasoning = True
@@ -319,6 +324,10 @@ async def stream_cloud(
                             content = delta.get("content")
                             if isinstance(content, str) and content:
                                 body_parts.append(content)
+                            if delta.get("tool_calls"):
+                                tool_acc.feed_tool_calls(delta.get("tool_calls"))
+                            if delta.get("function_call"):
+                                tool_acc.feed_function_call(delta.get("function_call"))
                     break
             except httpx.HTTPError as exc:
                 raise CloudError(f"云端模型请求失败：{exc}") from exc
@@ -330,6 +339,18 @@ async def stream_cloud(
             meta_out[meta_key] = meta_val
 
     body = "".join(body_parts)
+    captured_calls = tool_acc.build()
+    resolved = tc_mod.resolve_cloud_output(body, captured_calls)
+    for piece in resolved.extra_reasoning:
+        await callback(("\n\n" if had_reasoning else "") + piece)
+        had_reasoning = True
+    if resolved.used_tool_name:
+        body = resolved.body
+        logger.info("云端正文来自工具调用 %s，已提取正文 %d 字符",
+                    resolved.used_tool_name, len(body))
+    if tool_capture_out is not None:
+        tool_capture_out.calls.extend(captured_calls)
+        tool_capture_out.used_tool_name = resolved.used_tool_name
 
     # 兜底：个别供应商不给 reasoning 字段，而是把思考塞在 content 的 <think> 里
     if not had_reasoning:
