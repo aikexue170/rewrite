@@ -280,21 +280,30 @@ def _on_reasoning(emit: Emit) -> Callable[[str], Awaitable[None]]:
 
 # ---------------------------------------------------------------- 打分
 
-async def _mark_text(text: str) -> tuple[str, int, float | None]:
-    """给一段正文打上【分数】标记。jev 挂了就全标【NA】，不中断流程。"""
-    units = splitter.split_units(text)
-    if not units:
+async def _mark_text(
+    text: str,
+    prose_spans: list[tuple[int, int]] | None = None,
+) -> tuple[str, int, float | None]:
+    """给一段正文原位打上【分数】标记；jev 挂了就全标【NA】，不中断流程。
+
+    传入 ``prose_spans`` 时仅抽取纯正文子区间送 JEV 打分，中间穿插的状态栏/卡片
+    原样跳过不打分，随后按原文偏移精确回填以完整保留原始换行与分段。
+    """
+    units_with_pos = splitter.extract_prose_units(text, prose_spans=prose_spans)
+    if not units_with_pos:
+        if prose_spans is not None:
+            return text, 0, None
         return text + "【NA】", 0, None
-    units_text = [unit for _, unit in units]
+    units_text = [unit for unit, _ in units_with_pos]
     try:
         scores = await jev.score_units(units_text)
     except Exception as exc:  # noqa: BLE001
         logger.warning("jev 打分失败，本段全部按【NA】处理：%s", exc)
         scores = [None] * len(units_text)
-    marked = splitter.build_marked(text, scores)
+    marked = splitter.inject_scores(text, units_with_pos, scores)
     values = [score for score in scores if score is not None]
     mean = round(sum(values) / len(values), 4) if values else None
-    return marked, len(units), mean
+    return marked, len(units_with_pos), mean
 
 
 # ---------------------------------------------------------------- 队列
@@ -626,14 +635,25 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
                 _trace(ctx, "use_jev", False)
             chunks = splitter.split_body_chunks(core, max_chars)
             chunk_offsets = _chunk_offsets(core, chunks)
+            lead_len = len(lead)
             await add_content(lead)
             for chunk_index, chunk in enumerate(chunks):
                 if chunk_index > 0:
                     await add_content("\n\n")
                 if use_jev:
+                    chunk_spans = (
+                        splitter.clip_spans(
+                            part.prose_spans,
+                            lead_len + chunk_offsets[chunk_index],
+                            lead_len + chunk_offsets[chunk_index] + len(chunk),
+                        )
+                        if part.prose_spans
+                        else None
+                    )
                     await emit("stage", "jev:start")
                     try:
-                        marked, n_units, mean = await _mark_text(chunk)
+                        marked, n_units, mean = await _mark_text(
+                            chunk, prose_spans=chunk_spans)
                     finally:
                         await emit("stage", "jev:done")
                 else:
@@ -831,7 +851,19 @@ async def run(ctx, messages: list[dict], forwarded_params: dict | None,
             if result is not None and result.ok:
                 body = reasoning_text[result.begin:result.end]
                 had_cot = True
-                plan = locate.whole_plan(body)
+                local_spans = [
+                    (max(0, s - result.begin), min(len(body), e - result.begin))
+                    for s, e in result.spans
+                    if e > s
+                ]
+                local_spans = [(s, e) for s, e in local_spans if e > s]
+                plan = Plan(
+                    parts=[Part("prose", body, prose_spans=local_spans)],
+                    skipped=False,
+                    reason="",
+                    prose_chars=len(body.strip()),
+                    total_chars=len(body),
+                )
                 _trace(ctx, "body_from_reasoning", True)
                 logger.info("云端正文为空，已从思维链里定位出正文 %d 字符", len(body))
             else:

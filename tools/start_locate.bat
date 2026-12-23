@@ -11,7 +11,7 @@ if "%LOCATE_MODEL_DIR%"=="" (
 )
 if "%PYTHON%"=="" set "PYTHON=python"
 if "%PORT%"=="" set "PORT=8894"
-rem 默认走 cpu（0 显存，内存约 622 MB）；显存富裕可设 set DEVICE=cuda:0（约 1.1 GiB，~15-30ms/篇）
+rem 默认走 cpu（0 显存，瘦身版权重 368 MB）；显存富裕可设 set DEVICE=cuda:0（约 0.8 GiB，~15-25ms/篇）
 if "%DEVICE%"=="" set "DEVICE=cpu"
 if "%THREADS%"=="" set "THREADS=6"
 set "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"

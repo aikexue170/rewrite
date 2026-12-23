@@ -20,7 +20,7 @@ if "%MTP_TOKENS%"=="" (
 if "%LLAMA_SERVER%"=="" set "LLAMA_SERVER=llama-server"
 if not exist "!GGUF!" (
     echo [错误] 找不到 GGUF 模型：!GGUF!
-    echo 请先下载 beileng/rewrite4-flash-early-q4km，然后设置环境变量：
+    echo 请先下载 beileng/rewrite4-flash-in-brpo-q4km，然后设置环境变量：
     echo    set GGUF=D:\models\rewrite4-flash-v18-Q4_K_M.gguf
     echo    ^(16G 显存加 set NCMOE=20；12G 显存加 set NCMOE=32；24G+ 留默认 0^)
     pause

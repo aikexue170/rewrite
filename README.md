@@ -22,7 +22,7 @@
 
 玩酒馆（SillyTavern）写长篇 RP 时，DeepSeek / Claude / Gemini 这些大模型**剧情脑洞和逻辑都很强，但文笔常带着一股浓浓的 AI 味**（动不动“喉结滚了滚”“空气仿佛凝固”“一丝不易察觉的笑意”……）。
 
-本仓库就是**专门用来配合我 HF 上的改文模型（`rewrite4-flash`）和打分模型（`jev-novel-3`）跑起来的本地中转站**：
+本仓库就是**专门用来配合我 HF 上的改文模型（`rewrite4-flash`）和打分模型（`jev-novel-4`）跑起来的本地中转站**：
 
 1. **云端模型继续写剧情**——你原本的预设、世界书、人设、上下文记忆全部照旧；
 2. **本地打分模型先扫一遍**——给每一句话标出“哪几句 AI 味最重”，指给改文模型看；
@@ -52,8 +52,8 @@
 | 你要准备的 | 拿来干嘛 | 去哪拿 / 显存需求 |
 |---|---|---|
 | **1. 云端主笔 API** | 写剧情、控人设（DeepSeek / OpenRouter / Kimi / Gemini / OpenCode Go 等任意 OpenAI 兼容接口） | 用你平时玩酒馆自己的 API Key，不占本地显存 |
-| **2. 改文模型**（二选一） | 把初稿洗掉 AI 味 | • **通用首选（llama.cpp）**：[beileng/rewrite4-flash-early-q4km](https://huggingface.co/beileng/rewrite4-flash-early-q4km)（31G 文件，脚本自动把查表层卸进内存，**12G 显存 + 32G 内存就能流畅跑**）<br>• **50 系 / 专业卡（vLLM）**：[beileng/rewrite4-flash-early-nvfp4](https://huggingface.co/beileng/rewrite4-flash-early-nvfp4)（43.7G，需 Linux/WSL2） |
-| **3. 打分模型** | 逐句揪出“AI 味最重”的句子，帮改文模型抓重点 | [aikexue170/jev-novel-3-0.8b-fp8](https://huggingface.co/aikexue170/jev-novel-3-0.8b-fp8)（约 2G 显存；显存紧张可传 `DEVICE=cpu` 放 CPU 跑） |
+| **2. 改文模型**（二选一） | 把初稿洗掉 AI 味 | • **通用首选（llama.cpp）**：[beileng/rewrite4-flash-in-brpo-q4km](https://huggingface.co/beileng/rewrite4-flash-in-brpo-q4km)（31G 文件，脚本自动把查表层卸进内存，**12G 显存 + 32G 内存就能流畅跑**）<br>• **50 系 / 专业卡（vLLM）**：[beileng/rewrite4-flash-in-brpo-nvfp4](https://huggingface.co/beileng/rewrite4-flash-in-brpo-nvfp4)（43.7G，需 Linux/WSL2） |
+| **3. 打分模型** | 逐句揪出“AI 味最重”的句子，帮改文模型抓重点 | [beileng/jev-novel-4-bf16](https://huggingface.co/beileng/jev-novel-4-bf16)（**仅 304 MB，默认纯 CPU 零显存 ~0.1 秒整篇一次出分**；也可传 `DEVICE=cuda:0` 走 GPU ~15 ms/篇） |
 
 ### 我这台电脑带得动吗？（`rewrite4-flash` 实测速度）
 
@@ -62,7 +62,7 @@
 | **RTX 5090 (32G)** | 默认脚本（`NCMOE=0`）或 WSL2 vLLM | **220 ~ 320+ 字/秒** |
 | **RTX 4090 / 3090 (24G)** | 默认脚本（`NCMOE=0`） | **160 ~ 240 字/秒** |
 | **RTX 5080 / 5070 Ti / 9070 XT (16G)** | 传 `NCMOE=20` | **75 ~ 125 字/秒** |
-| **RTX 5070 / 4070 (12G) + 32G 内存** | 传 `NCMOE=32`（JEV 放 CPU） | **55 ~ 95 字/秒** |
+| **RTX 5070 / 4070 (12G) + 32G 内存** | 传 `NCMOE=32`（JEV 默认即纯 CPU 零显存） | **55 ~ 95 字/秒** |
 
 <details>
 <summary><strong>如果只跑出 10~20 字/秒？点开看 4 条避坑指南（PLE / MTP / KV 量化）</strong></summary>
@@ -80,7 +80,7 @@
 |---|---|---|---|
 | `BAAI/bge-m3` | 本地向量检索（给 Horae / ST《数据库》交火模式） | ~1.5G | 跑 `tools/start_embed.sh`（Win 用 `.bat`），配置设 `embed.enabled: true` |
 | `Qwen/Qwen3-Reranker-4B` | 32K 全文重排（给 Horae / ST《数据库》交火模式） | ~8G | 跑 `tools/start_rerank.sh`（Win 用 `.bat`），配置设 `rerank.enabled: true` |
-| [`beileng/locate3-bf16`](https://huggingface.co/beileng/locate3-bf16) | 8k ModernBERT + Line-CRF 行级五分类正文定位，替代正则切正文并拒识纯总结 | ~1.1G（纯 CPU 零显存仅 622MB 内存） | 跑 `tools/start_locate.sh`（Win 用 `.bat`），配置设 `locate.enabled: true` |
+| [`beileng/locate3-bf16`](https://huggingface.co/beileng/locate3-bf16) | 8k ModernBERT + Line-CRF 行级五分类正文定位，替代正则切正文并拒识纯总结 | 纯 CPU 零显存（权重 368 MB）/ GPU ~0.8G | 跑 `tools/start_locate.sh`（Win 用 `.bat`），配置设 `locate.enabled: true` |
 
 ---
 
@@ -112,7 +112,7 @@ GGUF=/你的路径/rewrite4-flash-v18-Q4_K_M.gguf NCMOE=20 PORT=8080 tools/start
 GGUF=/你的路径/rewrite4-flash-v18-Q4_K_M.gguf NCMOE=32 PORT=8080 tools/start_rewrite_llama.sh # 12G 显存
 
 # ② 启动打分模型（单独装一次 torch + tools/requirements-jev.txt，Windows 用 start_jev.bat）
-JEV_MODEL_DIR=/你的路径/jev-novel-3-0.8b-fp8 PORT=8885 tools/start_jev.sh
+JEV_MODEL_DIR=/你的路径/jev-novel-4-bf16 PORT=8885 tools/start_jev.sh
 ```
 
 #### 3. 启动路由器

@@ -6,7 +6,7 @@ set -e
 PYTHON="${PYTHON:-python3}"
 LOCATE_MODEL_DIR="${LOCATE_MODEL_DIR:?请设置 LOCATE_MODEL_DIR（beileng/locate3-bf16 模型目录）}"
 PORT="${PORT:-8894}"
-# 默认走 cpu（0 显存，内存约 622 MB，Zen4/Zen5 AVX512_BF16 约 0.4s/篇）；显存富裕可设 DEVICE=cuda:0（约 1.1 GiB，~15-30ms/篇）
+# 默认走 cpu（0 显存，瘦身版权重 368 MB，Zen4/Zen5 AVX512_BF16 约 0.4s/篇）；显存富裕可设 DEVICE=cuda:0（约 0.8 GiB，~15-25ms/篇）
 DEVICE="${DEVICE:-cpu}"
 THREADS="${THREADS:-6}"
 

@@ -186,7 +186,15 @@ async def health(base_url: str | None = None, timeout: float = 3.0) -> tuple[boo
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.get(target + "/health")
         if resp.status_code < 400:
-            return True, f"{resp.status_code}"
+            try:
+                data = resp.json()
+                model_id = data.get("model_id") or "jev"
+                device = data.get("device")
+                if device:
+                    return True, f"{model_id} · {device}"
+                return True, str(model_id)
+            except Exception:              # noqa: BLE001
+                return True, f"{resp.status_code}"
         return False, f"HTTP {resp.status_code}"
     except Exception as exc:               # noqa: BLE001 - 探活不该抛
         return False, str(exc)[:80]

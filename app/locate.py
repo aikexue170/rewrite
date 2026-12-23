@@ -324,10 +324,17 @@ def build_plan(text: str, result: LocateResult, *,
             total_chars=len(text),
         ), thinking
 
+    local_spans = [
+        (max(0, s - result.begin), min(len(region), e - result.begin))
+        for s, e in result.spans
+        if e > s
+    ]
+    local_spans = [(s, e) for s, e in local_spans if e > s]
+
     parts: list[protection.Part] = []
     if prefix:
         parts.append(protection.Part("keep", prefix))
-    parts.append(protection.Part("prose", region))
+    parts.append(protection.Part("prose", region, prose_spans=local_spans))
     if suffix:
         parts.append(protection.Part("keep", suffix))
 

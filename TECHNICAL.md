@@ -9,7 +9,7 @@
 ```
 SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（生成 + 原生思维链）
                     │
-                    ├──▶ jevnovel 0.8B（逐句打分）
+                    ├──▶ jevnovel 4（整篇单次打分，304 MB）
                     └──▶ rewrite3 4B（整篇改文 + 改文思维链）
 ```
 
@@ -45,9 +45,9 @@ SillyTavern ──▶ 薯饼路由器 ──▶ 云端模型（生成 + 原生�
 |---|---|---|
 | 云端模型 | 任意 OpenAI 兼容 API（DeepSeek / Kimi / GLM / OpenRouter / 硅基流动…） | 填 `config.json` 里的 `cloud` |
 | 改文模型 | rewrite3-shorter-4B（bf16/fp8/gguf 都行） | HF 下载，vLLM 或 llama.cpp 起服务 |
-| jevnovel | jevnovel-3 0.8B（打分用） | HF 下载，用 `tools/serve_jev.py` 起服务 |
+| jevnovel | `beileng/jev-novel-4-bf16`（304 MB，纯 CPU 零显存整篇出分） | HF 下载，用 `tools/serve_jev.py` 起服务 |
 
-显存参考：改文模型是 4B，Q4_K_M 约 2.6G / Q8 约 4.6G / FP8 约 5.5G，jev 0.8B 带开销约 2G。
+显存参考：改文模型是 4B，Q4_K_M 约 2.6G / Q8 约 4.6G / FP8 约 5.5G，jevnovel 4 权重仅 304 MB，默认纯 CPU 零显存运行（~467 MB 内存，千字长文约 0.1 秒）。
 6G 卡属于极限（Q4_K_M + `-c 4096`，jev 同卡），8G 卡就能舒服玩（Q4_K_M 或 Q8 配小上下文 + jev 同卡），16G 卡随便跑（BF16 都能上）。
 
 ## 快速开始
@@ -76,7 +76,7 @@ GGUF=/path/to/rewrite3-shorter-4B-Q8_0.gguf PORT=8080 tools/start_rewrite_llama.
 
 ### 3. 起 jevnovel 打分服务
 
-模型包去 HF 下：[aikexue170/jev-novel-3-0.8b-fp8](https://huggingface.co/aikexue170/jev-novel-3-0.8b-fp8)（目录里要有 `infer.py`）。
+模型包去 HF 下：[beileng/jev-novel-4-bf16](https://huggingface.co/beileng/jev-novel-4-bf16)（目录里要有 `infer.py`）。
 
 它和路由不是同一套 Python 依赖（需要 torch + transformers，而且 torch 要按显卡选安装源），所以单独一份：
 
@@ -88,7 +88,7 @@ pip install torch --index-url https://download.pytorch.org/whl/cu124   # NVIDIA
 pip install -r tools/requirements-jev.txt
 
 # 3) 起服务
-JEV_MODEL_DIR=/path/to/jev-0.8B-1007-fp8 PYTHON=python PORT=8885 tools/start_jev.sh
+JEV_MODEL_DIR=/path/to/jev-novel-4-bf16 PYTHON=python PORT=8885 tools/start_jev.sh
 ```
 
 ### 4. 填配置
@@ -150,7 +150,7 @@ cp config.example.json config.json
   ```bat
   .venv\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu124
   .venv\Scripts\pip install -r tools\requirements-jev.txt
-  set JEV_MODEL_DIR=D:\models\jev-0.8B-1007-bf16
+  set JEV_MODEL_DIR=D:\models\jev-novel-4-bf16
   ```
 
   然后双击 `tools\start_jev.bat`（想用别的 Python 解释器先 `set PYTHON=...`）。
@@ -185,7 +185,7 @@ cp config.example.json config.json
 | `rewrite.instruction_file` | `INSTRUCTION.txt` | 改文任务指令，随仓库附带 |
 | `rewrite.temperature` / `top_p` / `repetition_penalty` / `max_tokens` | `0.9/0.95/1.05/6144` | 改文采样参数，别乱调，`max_tokens` 小了会只有思维链没有正文 |
 | `jev.base_url` | `http://127.0.0.1:8885` | jevnovel 服务地址 |
-| `jev.chunk_chars` | `300` | 单句超过多少字就切块打分取最烂 |
+| `jev.chunk_chars` | `0` | 单句超长切块阈值；JEVnovel 4 原生 8k 上下文，设为 `0` 不截断 |
 | `pipeline.max_source_chars` | `3000` | 云端正文超过多少字就分段改（分段结果按顺序拼回去） |
 | `pipeline.fallback_to_original` | `true` | 改文失败时直接输出云端原文 |
 | `pipeline.body_after_cot` | `true` | 所有思维链出完再吐正文（多段结构时不会出现"正文先蹦出来"）；设 `false` 恢复每段改完就吐 |
@@ -246,8 +246,8 @@ cp config.example.json config.json
 **为什么分句必须用 `app/sentences.py`？**
 这个文件是从 jev 站点原样拷来的（`SENT_RULES=3`：丢掉章节标记、把 ≤12 字的短句往后并）。训练数据里的【】标记就是这么切的，换一套切法模型看到的输入分布就变了，效果会掉。
 
-**0.8B 打分够吗？**
-够。它是 jevnovel 3 27B 的蒸馏学生，训练数据里的分数就是 27B 教师打的，同一套口径。27B 光权重就 30G，为了省显存用 0.8B 划算。
+**JEVnovel 4（304 MB 轻量编码器）打分够准吗？**
+够，而且盲测比上一代 0.8B 还准（主集 Macro-F1 0.7900 vs 0.7760，好句误报率从 10.5% 降到 6.74%）。它是 27B 教师五档软概率蒸馏的 ModernBERT 双向编码器，经 BPE 无损瘦身至 304 MB，一次前向给整篇所有句子打分，默认纯 CPU 零显存即可流畅运行。
 
 ## 前端卡兼容：怎么判断哪段是正文
 
@@ -355,4 +355,4 @@ cp config.example.json config.json
 - SSE / 转发骨架改自 [薯饼迭代器](../薯饼迭代器)（SillyTavern 分段创作转发）
 - 分句规则来自 revnovel_next 的 `jevd/sentences.py`（SENT_RULES=3）
 - 改文模型：[aikexue170/rewrite3-4b-shorter-*](https://huggingface.co/aikexue170)（BF16/FP8/NVFP4/Q8/Q4_K_M）
-- jevnovel：[aikexue170/jev-novel-3-0.8b-fp8](https://huggingface.co/aikexue170/jev-novel-3-0.8b-fp8)
+- jevnovel：[beileng/jev-novel-4-bf16](https://huggingface.co/beileng/jev-novel-4-bf16)

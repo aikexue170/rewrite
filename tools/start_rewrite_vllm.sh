@@ -3,13 +3,13 @@
 #
 # 用法：
 #   - 48G+ 显存跑 NVFP4（Blackwell RTX 50/PRO 系列）：
-#       MODEL_DIR=/path/to/rewrite4-flash-early-nvfp4 PORT=8080 ./tools/start_rewrite_vllm.sh
+#       MODEL_DIR=/path/to/rewrite4-flash-in-brpo-nvfp4 PORT=8080 ./tools/start_rewrite_vllm.sh
 #   - 32G 显存（RTX 5090）跑 NVFP4（卸载 20.5G PLE 表到内存）：
-#       MODEL_DIR=/path/to/rewrite4-flash-early-nvfp4 EXTRA_ARGS="--cpu-offload-gb 22 --cpu-offload-params ple" ./tools/start_rewrite_vllm.sh
+#       MODEL_DIR=/path/to/rewrite4-flash-in-brpo-nvfp4 EXTRA_ARGS="--cpu-offload-gb 22 --cpu-offload-params ple" ./tools/start_rewrite_vllm.sh
 #
 # 可选环境变量：SERVED_NAME(rewrite4-flash)、MAX_MODEL_LEN(16384)、GPU_UTIL(0.85)、MTP_TOKENS(2，设 0 关闭)
 set -e
-MODEL_DIR="${MODEL_DIR:-$HOME/models/rewrite4-flash-early-nvfp4}"
+MODEL_DIR="${MODEL_DIR:-$HOME/models/rewrite4-flash-in-brpo-nvfp4}"
 PORT="${PORT:-8080}"
 SERVED_NAME="${SERVED_NAME:-rewrite4-flash}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-16384}"

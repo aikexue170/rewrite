@@ -3,7 +3,7 @@
 
 权重下载：https://huggingface.co/beileng/locate3-bf16
 
-支持纯 CPU（BF16 + 分块局部注意力，0 显存占用，内存约 622 MB）与 NVIDIA GPU（BF16，显存约 1.1 GiB）：
+支持纯 CPU（BF16 + 分块局部注意力，0 显存占用，权重 368 MB）与 NVIDIA GPU（BF16，显存约 0.8 GiB）：
   GET  /health     -> {"ok": true, "status": "ready", "model": ..., "device": ..., "max_len": 8192, "uptime_s": ...}
   GET  /v1/models  -> {"data": [{"id": "locate3", "object": "model"}]}
   POST /v1/locate  -> 入参 {"text": "..."}，返回 {"locator": "locate3", "has_prose": bool,
@@ -185,7 +185,7 @@ def main() -> None:
     parser.add_argument("--model-dir", required=True, help="locate3-bf16 目录（含 model.safetensors 与 infer.py）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8894)
-    parser.add_argument("--device", default="cpu", help="cpu（零显存）或 cuda:0（约 1.1 GiB 显存）")
+    parser.add_argument("--device", default="cpu", help="cpu（零显存，权重 368 MB）或 cuda:0（约 0.8 GiB 显存）")
     parser.add_argument("--threads", type=int, default=6, help="CPU 推理线程数（仅 --device cpu 生效）")
     args = parser.parse_args()
 

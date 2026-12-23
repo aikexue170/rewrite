@@ -247,6 +247,90 @@ def segment_lines(lines, stem='', min_len=MIN_UNIT_LEN):
     return out
 
 
+def _split_line_with_spans(line, base_offset):
+    """与 ``split_sentences`` 逐字符等价，但返回 ``[(abs_start, abs_end, text), ...]``。
+
+    ``abs_end`` 精确落在每个句子最后一个非空白字符之后，供原位回填 ``【分数】`` 时
+    完整保留原文的缩进、空行与短对白换行。
+    """
+    if not line.strip():
+        return []
+    out = []
+    stack, start = [], 0
+
+    def _emit(seg_start, seg_end):
+        raw_seg = line[seg_start:seg_end]
+        piece = raw_seg.strip()
+        if not piece:
+            return
+        ltrim = len(raw_seg) - len(raw_seg.lstrip())
+        rtrim = len(raw_seg) - len(raw_seg.rstrip())
+        out.append((base_offset + seg_start + ltrim, base_offset + seg_end - rtrim, piece))
+
+    for index, char in enumerate(line):
+        if char == '。':
+            if stack:
+                continue
+            _emit(start, index + 1)
+            start = index + 1
+        elif char in QUOTE_OPENERS or char in QUOTE_CLOSERS or char == '"':
+            _quote_step(stack, char)
+    _emit(start, len(line))
+    return out
+
+
+def segment_with_spans(text, stem='', min_len=MIN_UNIT_LEN):
+    """与 ``segment_lines(text.split('\n'))`` 切分口径 100% 一致，并附带原文回填下标。
+
+    返回 ``[(段落号, 合并后单元文本, 单元末句在 text 中的结束字符下标), ...]``：
+    - 单元文本与 ``segment_lines`` 逐字完全一致（保持 SENT_RULES=3）；
+    - 结束下标指向该合并单元最后一句的末尾，直接在此处原位插入 ``【0.xxx】`` 即可
+      100% 还原原文的换行、空行、缩进与章节标题。
+    """
+    out, seq = [], []
+
+    def flush():
+        nonlocal seq
+        if not seq:
+            return
+        head = len(out)
+        group, weight, first, last_end = [], 0, None, 0
+        for lineno, sentence, end_pos in seq:
+            if first is None:
+                first = lineno
+            group.append(sentence)
+            weight += _unit_weight(sentence)
+            last_end = end_pos
+            if weight > min_len:
+                out.append((first, ''.join(group), last_end))
+                group, weight, first, last_end = [], 0, None, 0
+        if group:                                  # 块尾的短句并回本块上一组
+            merged = ''.join(group)
+            if len(out) > head:
+                para, prev, _ = out[-1]
+                out[-1] = (para, prev + merged, last_end)
+            else:
+                out.append((first, merged, last_end))
+        seq = []
+
+    offset = 0
+    for index, raw_line in enumerate(text.splitlines(keepends=True)):
+        line = raw_line.rstrip('\r\n')
+        raw = _split_line_with_spans(line, offset)
+        offset += len(raw_line)
+        if not raw:
+            flush()                                # 空行 = 块边界
+            continue
+        parts = [(s, end_pos) for _, end_pos, s in raw if not is_heading(s, stem)]
+        if not parts:
+            flush()                                # 整行都是章节标记 = 章节分界
+            continue
+        for sentence, end_pos in parts:
+            seq.append((index, sentence, end_pos))
+    flush()
+    return out
+
+
 def join_soft_wraps(text, min_ratio=0.6, bridge_blank=True):
     """把「硬换行」的稿子还原成段落。返回 (新正文, 合并掉的行数)。
 

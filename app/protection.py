@@ -93,6 +93,7 @@ PARA_SPLIT_RE = re.compile(r"(\n[ \t]*\n+)")
 class Part:
     kind: str          # "prose"（可以改） | "keep"（原样保留）
     text: str
+    prose_spans: list[tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass

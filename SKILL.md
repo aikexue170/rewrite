@@ -79,12 +79,12 @@ Windows 直接运行 `setup_windows.bat`。
 pip install -U huggingface_hub
 
 # 改文模型（通用推荐 Q4_K_M GGUF）：
-hf download beileng/rewrite4-flash-early-q4km --local-dir models/rewrite4-flash-q4km
+hf download beileng/rewrite4-flash-in-brpo-q4km --local-dir models/rewrite4-flash-q4km
 # 或 NVIDIA Blackwell + Linux/WSL2 vLLM 路线：
-# hf download beileng/rewrite4-flash-early-nvfp4 --local-dir models/rewrite4-flash-nvfp4
+# hf download beileng/rewrite4-flash-in-brpo-nvfp4 --local-dir models/rewrite4-flash-nvfp4
 
 # 打分模型（目录里必须有 infer.py，serve_jev.py 靠它加载）：
-hf download aikexue170/jev-novel-3-0.8b-fp8 --local-dir models/jev-0.8b
+hf download beileng/jev-novel-4-bf16 --local-dir models/jev-novel-4-bf16
 ```
 
 jev 服务需要单独的 torch 环境：
@@ -115,7 +115,7 @@ GGUF=./models/rewrite4-flash-q4km/rewrite4-flash-v18-Q4_K_M.gguf PORT=8080 tools
 # MODEL_DIR=./models/rewrite4-flash-nvfp4 PORT=8080 tools/start_rewrite_vllm.sh
 
 # 2) jevnovel 打分（12G 显存建议加 DEVICE=cpu）
-JEV_MODEL_DIR=./models/jev-0.8b PORT=8885 tools/start_jev.sh
+JEV_MODEL_DIR=./models/jev-novel-4-bf16 PORT=8885 tools/start_jev.sh
 
 # 3) 路由器本体
 .venv/bin/python main.py

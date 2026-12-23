@@ -114,11 +114,12 @@
   "jev": {
     "base_url": "http://127.0.0.1:8885",
     "timeout_s": 120,
-    "chunk_chars": 300,
-    "batch_units": 120
+    "chunk_chars": 0,
+    "batch_units": 256,
+    "_comment": "JEVnovel 4 整篇单次打分服务（beileng/jev-novel-4-bf16，304 MB BF16，tools/serve_jev.py，端口 8885，默认纯 CPU 零显存也可 ~0.1s 跑完一整篇）。chunk_chars=0 不截断长句。"
   },
   "locate": {
-    "_comment": "可选 locate3 正文定位模型（beileng/locate3-bf16，tools/serve_locate.py，端口 8894）。默认 enabled=false 走内置正则切分预设适配；启用后若服务不可用且 fallback_to_regex=true 则自动回退正则。",
+    "_comment": "可选 locate3 正文定位模型（beileng/locate3-bf16，无损词表瘦身版 368 MB BF16，tools/serve_locate.py，端口 8894）。启用后不仅端到端分离首尾非正文，还能在打分环节自动扣掉正文中段夹带的状态栏/折叠卡并原位回填分数；默认 enabled=false 走内置正则，启用且 fallback_to_regex=true 时服务不可用会自动回退。",
     "enabled": false,
     "base_url": "http://127.0.0.1:8894",
     "timeout_s": 30,
