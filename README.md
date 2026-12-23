@@ -80,7 +80,7 @@
 |---|---|---|---|
 | `BAAI/bge-m3` | 本地向量检索（给 Horae / ST《数据库》交火模式） | ~1.5G | 跑 `tools/start_embed.sh`（Win 用 `.bat`），配置设 `embed.enabled: true` |
 | `Qwen/Qwen3-Reranker-4B` | 32K 全文重排（给 Horae / ST《数据库》交火模式） | ~8G | 跑 `tools/start_rerank.sh`（Win 用 `.bat`），配置设 `rerank.enabled: true` |
-| `locate2 0.8B` | 遇到超复杂前端卡时，用小模型替代正则切正文 | ~2G（可 CPU） | 跑 `tools/start_locate.sh`（Win 用 `.bat`），配置设 `locate.enabled: true` |
+| [`beileng/locate3-bf16`](https://huggingface.co/beileng/locate3-bf16) | 8k ModernBERT + Line-CRF 行级五分类正文定位，替代正则切正文并拒识纯总结 | ~1.1G（纯 CPU 零显存仅 622MB 内存） | 跑 `tools/start_locate.sh`（Win 用 `.bat`），配置设 `locate.enabled: true` |
 
 ---
 

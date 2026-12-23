@@ -118,7 +118,7 @@
     "batch_units": 120
   },
   "locate": {
-    "_comment": "可选正文定位模型（tools/serve_locate.py，端口 8894）。默认 enabled=false 走内置正则切分预设适配；启用后若服务不可用且 fallback_to_regex=true 则自动回退正则。",
+    "_comment": "可选 locate3 正文定位模型（beileng/locate3-bf16，tools/serve_locate.py，端口 8894）。默认 enabled=false 走内置正则切分预设适配；启用后若服务不可用且 fallback_to_regex=true 则自动回退正则。",
     "enabled": false,
     "base_url": "http://127.0.0.1:8894",
     "timeout_s": 30,

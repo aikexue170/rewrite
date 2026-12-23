@@ -39,6 +39,6 @@ echo 安装完成。接下来：
 echo   1. 编辑 config.json（或启动后在网页「设置 / API」页填云端模型 key）
 echo   2. 启动改文模型：tools\start_rewrite_llama.bat
 echo   3. 装 jevnovel/locate 依赖（torch+transformers，见 README），然后 tools\start_jev.bat
-echo   4. （可选）启动 locate2 正文定位：tools\start_locate.bat（默认走正则切分，不启动也能直接用）
+echo   4. （可选）启动 locate3 正文定位：tools\start_locate.bat（默认走正则切分，不启动也能直接用）
 echo   5. 启动路由：start_router.bat
 pause

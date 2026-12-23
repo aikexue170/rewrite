@@ -20,7 +20,7 @@ GET  /v1/models   模型列表
 - 单卡串行锁 + 按文本长度排序分批：避免短文本被同批超长文本 pad 爆显存，
   每子批同时受 --max-batch 与 --max-batch-tokens 约束，大批量建索引显存峰值平稳；
 - fp16 前向 + CLS 池化 + float32 L2 归一化（与 FlagEmbedding 官方 dense 向量一致）；
-- 请求空闲后归还 CUDA 缓存块，防止与 locate2 / vLLM 抢显存。
+- 请求空闲后归还 CUDA 缓存块，防止与 locate3 / vLLM 抢显存。
 """
 from __future__ import annotations
 

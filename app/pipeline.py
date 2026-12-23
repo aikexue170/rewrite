@@ -549,10 +549,8 @@ async def _process_body(body: str, had_cot: bool, *, ctx, emit: Emit,
         await emit("content", text)
 
     if locator is not None:
-        stats["locate"] = locator.trace()
         detail = locator.trace()
-        if locator.gens:
-            detail["gens"] = locator.gens
+        stats["locate"] = detail
         _trace(ctx, "locate", detail)
         logger.info("正文定位：%s（%s），可改正文 %d / %d 字符",
                     locator.status, locator.reason or "-",

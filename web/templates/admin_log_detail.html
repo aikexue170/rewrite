@@ -65,10 +65,15 @@
     <p style="font-size:13px">正文定位：
       <strong>{{ pipeline_payload.locate.status }}</strong>
       {% if pipeline_payload.locate.reason %}（{{ pipeline_payload.locate.reason }}）{% endif %}
+      {% if pipeline_payload.locate.span_count %}· {{ pipeline_payload.locate.span_count }} 段正文{% endif %}
       · {{ pipeline_payload.locate.begin }}–{{ pipeline_payload.locate.end }} 字
       {% if pipeline_payload.locate.split %}· 超长切半{% endif %}
       {% if pipeline_payload.locate.tokens %}· {{ pipeline_payload.locate.tokens }} token{% endif %}
+      {% if pipeline_payload.locate.seconds %}· {{ '%.0f'|format(pipeline_payload.locate.seconds * 1000) }} ms{% endif %}
     </p>
+    {% if pipeline_payload.locate.label_counts %}
+    <p class="mono" style="font-size:12px">块分布：{{ pipeline_payload.locate.label_counts | tojson }}</p>
+    {% endif %}
     {% if pipeline_payload.locate.quote_begin %}
     <p class="mono" style="font-size:12px">begin：{{ pipeline_payload.locate.quote_begin }}<br>end：{{ pipeline_payload.locate.quote_end }}</p>
     {% endif %}

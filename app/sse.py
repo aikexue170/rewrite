@@ -178,7 +178,7 @@ async def _save_request_log(*, user, source, ctx, cloud_model, rewrite_model,
         await asyncio.to_thread(
             logs.save, user=user, source=source, payload=payload,
             cloud_model=cloud_model, rewrite_model=rewrite_model,
-            locator="locate2" if locate_trace else None,
+            locator="locate3" if locate_trace else None,
             locate_status=locate_trace.get("status"),
             status="error" if error is not None else "ok",
             error=str(error) if error is not None else "",
